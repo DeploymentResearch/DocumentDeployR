@@ -39,20 +39,29 @@
     running the script, and, only if enabled, sign in to Microsoft Graph.
 
     Output, in a time stamped folder under $OutputRoot (plus a zip of that folder):
-      DeployR_Documentation_<server>.html   The report. Tables paste straight into Word.
-      DeployR_Documentation_<server>.json   The same data, for reuse in other tools
-      Registry_2PintSoftware.csv            All values under HKLM\SOFTWARE\2Pint Software (secrets masked)
+      DeployR_Documentation_<server>.html   The report
+      DeployR_Documentation_<server>.docx   The report as a Word document, with cover page and table of contents ($ExportWord)
+      DeployR_Documentation_<server>.pdf    The report as a PDF ($ExportPdf)
+      DeployR_Documentation_<server>.json   The same data, for reuse in other tools ($ExportJson)
+      DeployR_Documentation_<server>.log    Log in CMTrace format ($WriteLog)
+      Registry_2PintSoftware.csv            All values under HKLM\SOFTWARE\2Pint Software (secrets redacted)
       DeployR_Database_Schema.csv           Tables and columns of the DeployR database ($ExportDeployRSchema)
 
     Requirements: run as Admin, in 64-bit Windows PowerShell 5.1 or PowerShell 7, on the DeployR server.
+    The options window needs the Desktop Experience (WPF). On Server Core, set $ShowUI = $false.
+    PDF: Microsoft Edge or Google Chrome, or Microsoft Word as a fallback. The Word document needs nothing extra.
     Optional: the Graph PowerShell Module (Microsoft.Graph.Applications) to document the Entra ID app permissions.
     Optional: sqlite3.exe to list the DeployR database tables when DeployR uses SQLite.
 
-    Secrets: license keys, passwords, passcodes, private keys and client secrets are masked by default
-    ($MaskSecrets). The report still contains certificate thumbprints, server names and tenant IDs, so
-    share it the same way as the final documentation.
+    Secrets are never exported, and this can not be turned off: infrastructure private keys and
+    registration hashes, the DeployR client passcode, the 2PXE, iPXE Anywhere and StifleR license keys,
+    passwords (including in connection strings), client secrets, API keys and access tokens are replaced
+    by "(redacted)". Binary registry values, certificate private keys, Entra ID client secret values, and
+    the task sequence step settings in the DeployR database are not read. The report still contains
+    certificate thumbprints, server names and tenant IDs, so share it the same way as the final documentation.
 
-    Settings are variables at the top of the script. Usage: .\DeployR_Documentation.ps1
+    Usage: .\DocumentDeployR.ps1
+    The options window opens with the settings from the top of the script, change them there or in the window.
 
 .LINK
     https://github.com/DeploymentResearch/DRFiles
@@ -66,7 +75,7 @@
     This script is provided "AS IS" with no warranties, confers no rights and
     is not supported by the author. Licensed under the MIT license.
 
-    Version: 1.2.0.0
+    Version: 1.4.0.0
 
     Change history:
     1.0.0.0 - 2026-12-06 - Initial version. Registry locations and checks based on DeployR_Backup.ps1
@@ -90,20 +99,48 @@
                            Probable fix for "Argument types do not match" in 6.3 (sites and virtual
                            directories) and 9.3 (task sequence steps) in PowerShell 7: @() around a
                            List[object] variable replaced by ToArray().
+    1.3.0.0 - 2026-12-10 - Options window (WPF) at start, filled in from the settings ($ShowUI). Word export
+                           (.docx written with Open XML, Microsoft Word not needed) with cover page, table of
+                           contents, repeating table headers and page numbers. PDF export printed from the
+                           HTML report with Microsoft Edge or Google Chrome, with Microsoft Word as a fallback.
+                           Landscape print layout ($PaperSize). JSON export optional ($ExportJson). Prepared
+                           by on the report cover ($PreparedBy).
+    1.4.0.0 - 2026-12-10 - Renamed to DocumentDeployR.ps1. Secrets are always redacted, $MaskSecrets is removed:
+                           private keys, registration hashes, the DeployR client passcode, license keys,
+                           passwords, client secrets, API keys and access tokens are replaced by "(redacted)"
+                           instead of showing the last four characters. Binary registry values are no longer
+                           exported. Task sequence step settings, step definition options and validators are
+                           no longer read from the DeployR database (they can contain domain join and other
+                           passwords).
 #>
 
 #--------------------------------
 # Settings, edit these to match your environment
 #--------------------------------
 
+# Show the options window when the script starts. The window is filled in from the settings below.
+# Set to $false to run with these settings only, for example in a remote session or on Server Core
+$ShowUI = $true
+
 # Customer name, shown in the report header
 $CustomerName = "CUSTOMER"
 
+# Prepared by, shown on the report cover (for example your name and company). Leave empty to leave it out
+$PreparedBy = ""
+
+# Report formats. The HTML report is always written.
+# Word: written directly as a .docx file, Microsoft Word is not needed.
+# PDF: printed from the HTML report with Microsoft Edge or Google Chrome (headless), or saved from the Word document
+# with Microsoft Word when no browser is found
+$ExportWord = $true
+$ExportPdf = $true
+$ExportJson = $true
+
+# Paper size for the PDF and Word documents (Letter or A4). The pages are landscape so the wide tables fit
+$PaperSize = "Letter"
+
 # Output folder (a time stamped subfolder and a zip file are created per run)
 $OutputRoot = "$env:USERPROFILE\Downloads\DeployR_Documentation"
-
-# Mask license keys, passwords and secrets in the report (recommended, the report may be shared with the customer)
-$MaskSecrets = $true
 
 # Measure folder sizes in the storage layout and content sections (can take a few minutes on a large content store)
 $MeasureFolderSizes = $true
@@ -139,8 +176,9 @@ $DeployRObjectTables = @(
     "TaskSequenceRuns"
 )
 
-# DeployR database columns left out of section 9 (secrets, scripts and large JSON blobs)
-$DeployRExcludeColumnPattern = '(?i)password|secret|privatekey|passcode|token|hash|script|json|blob|^data$|^content$'
+# DeployR database columns left out of section 9 (secrets, scripts, large JSON blobs, and step settings and options,
+# which can contain domain join and other passwords). Secrets are never read, whatever this pattern says
+$DeployRExcludeColumnPattern = '(?i)password|secret|privatekey|passcode|token|hash|script|json|blob|^data$|^content$|^settings$|^options$|^validators$'
 
 # Longest text shown per database column, in characters
 $MaxColumnLength = 150
@@ -241,8 +279,9 @@ $BootMimeExtensions = @(".", ".bcd", ".bin", ".com", ".efi", ".img", ".ipxe", ".
 # Event log name patterns for the 2Pint services
 $EventLogPatterns = @("*2Pint*", "*TwoPint*", "*2PXE*", "*iPXE*", "*StifleR*", "*DeployR*")
 
-# Value names that are masked when $MaskSecrets is $true
-$SecretValueNamePattern = '(?i)licen[cs]e|password|pwd|secret|apikey|api_key|token|privatekey|passcode|registrationhash'
+# Value names that are always redacted (license keys, private keys, registration hashes, passcodes, passwords,
+# client secrets, API keys, access tokens and credentials). Add to the pattern if needed, do not remove from it
+$SecretValueNamePattern = '(?i)licen[cs]e|password|passwd|pwd|passcode|secret|apikey|api_key|accesskey|token|privatekey|registrationhash|credential'
 
 # Leave out the client-side deployment state DeployR writes when a computer is deployed with DeployR.
 # On a DeployR server that was itself deployed with DeployR, these values describe that deployment, not the server
@@ -385,24 +424,34 @@ function Add-Block {
 }
 
 function Hide-ConnectionStringSecret {
-    # Returns a database connection string with the value of Password= / Pwd= replaced by ***
+    # Returns a database connection string with the value of Password= / Pwd= replaced by (redacted)
     param([string]$ConnectionString)
     if ([string]::IsNullOrEmpty($ConnectionString)) { return $ConnectionString }
     $QuotedOrPlain = '("[^"]*"|' + "'[^']*'" + '|[^;]*)'
-    return [regex]::Replace($ConnectionString, '(?i)(\b(?:password|pwd)\s*=\s*)' + $QuotedOrPlain, '${1}***')
+    return [regex]::Replace($ConnectionString, '(?i)(\b(?:password|pwd)\s*=\s*)' + $QuotedOrPlain, '${1}(redacted)')
 }
 
 function Protect-Value {
-    # Masks license keys, passwords and secrets, keeps the last 4 characters so a key can still be identified
+    # Secrets are never exported, and this can not be turned off. A value whose name matches $SecretValueNamePattern
+    # is replaced by "(redacted)", and a password in a connection string by (redacted). Empty values stay empty,
+    # so the report still shows when a license key or passcode is not set
     param([string]$Name, [string]$Value)
-    if (-not $MaskSecrets -or [string]::IsNullOrEmpty($Value)) { return $Value }
-    if ($Value -match '(?i)(password|pwd)\s*=') { return (Hide-ConnectionStringSecret $Value) }
-    if ($Name -match $SecretValueNamePattern -and $Name -notmatch '(?i)thumbprint|expir|type|path|url|count|date') {
-        $Trimmed = $Value.Trim().TrimEnd(']', '"', ' ')
-        if ($Trimmed.Length -gt 8) { return "******** (ends with $($Trimmed.Substring($Trimmed.Length - 4)))" }
-        return "********"
+    if ([string]::IsNullOrEmpty($Value)) { return $Value }
+    if ($Value -match '(?i)(password|passwd|pwd)\s*=') { return (Hide-ConnectionStringSecret $Value) }
+    if ($Name -match $SecretValueNamePattern -and $Name -notmatch '(?i)thumbprint|expir|type|path|url|count|date') { return "(redacted)" }
+    return (Protect-Text $Value)
+}
+
+function Protect-Text {
+    # Free text (command lines, script lines, scheduled task actions, setting values) is redacted completely when
+    # it passes a secret, for example PASSWORD=..., -Passcode ..., /p:..., /user:... (net use) or $Token = ...
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return $Text }
+    $SecretWords = 'licen[cs]e\s*key|password|passwd|pwd|passcode|secret|apikey|api_key|accesskey|token|privatekey|credential'
+    if ($Text -match "(?i)($SecretWords)\s*[=:]" -or $Text -match "(?i)(^|\s)[-/]($SecretWords)\b" -or $Text -match '(?i)(^|\s)/(p|user):') {
+        return "(redacted, contains a secret)"
     }
-    return $Value
+    return $Text
 }
 
 function ConvertTo-Thumbprint {
@@ -477,7 +526,7 @@ function Find-ProductService {
 }
 
 function Get-RegistryTree {
-    # Returns every value under a registry key and its subkeys, secrets masked
+    # Returns every value under a registry key and its subkeys. Secrets are redacted, binary values are not exported
     param([string]$Path)
     $Results = New-Object System.Collections.Generic.List[object]
     if (-not (Test-Path -Path $Path)) { return $Results }
@@ -489,10 +538,7 @@ function Get-RegistryTree {
             $Raw = $Key.GetValue($ValueName, $null, 'DoNotExpandEnvironmentNames')
             switch ($Kind) {
                 "MultiString" { $Value = (@($Raw) -join "; ") }
-                "Binary" {
-                    if ($Raw.Length -gt 32) { $Value = "(binary, $($Raw.Length) bytes)" }
-                    else { $Value = (@($Raw | ForEach-Object { $_.ToString("X2") }) -join "") }
-                }
+                "Binary" { $Value = "(binary, $($Raw.Length) bytes, not exported)" }
                 default { $Value = "$Raw" }
             }
             $Results.Add([PSCustomObject]@{
@@ -525,7 +571,7 @@ function Add-RegistryBlocks {
 }
 
 function Get-AppSettings {
-    # Returns the appSettings and connectionStrings of a .NET config file, secrets masked
+    # Returns the appSettings and connectionStrings of a .NET config file, secrets redacted
     param([string]$ConfigFile)
     $Rows = New-Object System.Collections.Generic.List[object]
     [xml]$Xml = Get-Content -LiteralPath $ConfigFile -Raw -ErrorAction Stop
@@ -760,7 +806,9 @@ function ConvertTo-ResolvedRow {
     param($Row)
     $Object = [ordered]@{}
     foreach ($Property in $Row.PSObject.Properties) {
-        $Object[$Property.Name] = $Property.Value
+        # Command lines and other text from the database can pass a password, see Protect-Text
+        if ($Property.Value -is [string]) { $Object[$Property.Name] = (Protect-Value -Name $Property.Name -Value $Property.Value) }
+        else { $Object[$Property.Name] = $Property.Value }
         if ($Property.Name -match '^(?<Base>.+)Id$') {
             $Base = $Matches.Base
             $Map = $null
@@ -793,6 +841,440 @@ function Get-SortedSteps {
     return ,$Sorted
 }
 
+function Show-OptionsWindow {
+    # Shows the options window, filled in from the settings at the top of the script. Returns $true when
+    # Start is clicked (the choices are written back to the settings), $false when the window is cancelled.
+    # When WPF is not available (Server Core, non-STA thread), the script continues with the settings as they are
+    try {
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+    }
+    catch {
+        Write-Host "The options window needs the Windows desktop (WPF): $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "Continuing with the settings at the top of the script." -ForegroundColor Yellow
+        return $true
+    }
+    if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Threading.ApartmentState]::STA) {
+        Write-Host "The options window needs PowerShell in STA mode. Continuing with the settings at the top of the script." -ForegroundColor Yellow
+        return $true
+    }
+
+    # Check boxes: the setting they change, the group they are shown in, the label and the tooltip
+    $Options = @(
+        [PSCustomObject]@{ Variable = "ExportWord"; Group = "Formats"; Label = "Word document (.docx)"; Tip = "Written directly as a .docx file, with cover page and table of contents. Microsoft Word is not needed." }
+        [PSCustomObject]@{ Variable = "ExportPdf"; Group = "Formats"; Label = "PDF"; Tip = "Printed from the HTML report with Microsoft Edge or Google Chrome. Falls back to Microsoft Word (with the Word document) when no browser is found." }
+        [PSCustomObject]@{ Variable = "ExportJson"; Group = "Formats"; Label = "JSON data"; Tip = "The same data as the report, for use in other tools." }
+        [PSCustomObject]@{ Variable = "ExcludeClientStateRegistry"; Group = "Report"; Label = "Leave out client-side deployment state"; Tip = "Registry values DeployR wrote when this server itself was deployed with DeployR. They describe that deployment, not the server." }
+        [PSCustomObject]@{ Variable = "OpenReport"; Group = "Report"; Label = "Open the report when done"; Tip = "Opens the HTML report in the default browser." }
+        [PSCustomObject]@{ Variable = "CreateZip"; Group = "Report"; Label = "Create a zip of the output folder"; Tip = "One file to copy from the server or send." }
+        [PSCustomObject]@{ Variable = "WriteLog"; Group = "Report"; Label = "Write a log file (CMTrace format)"; Tip = "Section timings, checks, and full details for anything that could not be collected." }
+        [PSCustomObject]@{ Variable = "VerboseLogging"; Group = "Report"; Label = "Verbose logging"; Tip = "Adds every SQL query with row count and column types, for troubleshooting the script itself." }
+        [PSCustomObject]@{ Variable = "MeasureFolderSizes"; Group = "Collect"; Label = "Measure folder sizes"; Tip = "Size and file count of the content store and other key folders. Can take a few minutes on a large content store." }
+        [PSCustomObject]@{ Variable = "ListImageFiles"; Group = "Collect"; Label = "List image files in the content store"; Tip = "Operating system images, driver packs and generated boot images (.wim, .esd, .iso, .vhdx)." }
+        [PSCustomObject]@{ Variable = "QuerySQL"; Group = "Collect"; Label = "Query SQL Server"; Tip = "Server properties, databases, files, administrators and last backups of the local SQL Server instances." }
+        [PSCustomObject]@{ Variable = "ListDeployRDatabaseTables"; Group = "Collect"; Label = "List DeployR database tables"; Tip = "Tables and row counts, a cross check for the content and task sequence sections." }
+        [PSCustomObject]@{ Variable = "DocumentDeployRObjects"; Group = "Collect"; Label = "Content items, boot images and task sequences"; Tip = "Read from the DeployR database (SQL Server only), including the steps of each task sequence." }
+        [PSCustomObject]@{ Variable = "IncludeBuiltInObjects"; Group = "Collect"; Label = "Include the built-in DeployR objects"; Tip = "The objects that ship with DeployR. They are the same in every installation." }
+        [PSCustomObject]@{ Variable = "ExportDeployRSchema"; Group = "Collect"; Label = "Export the DeployR database schema (CSV)"; Tip = "Tables and columns of the DeployR database, written to DeployR_Database_Schema.csv." }
+        [PSCustomObject]@{ Variable = "QueryStifleRApi"; Group = "Collect"; Label = "Query the StifleR API"; Tip = "Infrastructure services and their approval status, with the credentials of the account running the script." }
+        [PSCustomObject]@{ Variable = "GatherEntraAppPermissions"; Group = "Collect"; Label = "Entra ID app registration (Graph sign-in)"; Tip = "Documents the DeployR app registration and its API permissions. Needs the Graph PowerShell Module and an interactive sign-in." }
+    )
+    $Groups = [ordered]@{
+        "Formats" = "Report formats (HTML is always written)"
+        "Report"  = "Report and log"
+        "Collect" = "Data collection"
+    }
+
+    $Xaml = New-Object System.Text.StringBuilder
+    [void]$Xaml.Append('<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" ')
+    [void]$Xaml.Append('Title="DeployR documentation ' + $ScriptVersion + '" Width="780" SizeToContent="Height" WindowStartupLocation="CenterScreen" ResizeMode="NoResize" FontFamily="Segoe UI" FontSize="12">')
+    [void]$Xaml.Append('<StackPanel Margin="16">')
+    [void]$Xaml.Append('<TextBlock Text="DeployR documentation" FontSize="18" FontWeight="SemiBold"/>')
+    [void]$Xaml.Append('<TextBlock Text="Collects the configuration of this DeployR server and the 2Pint products on it, and writes a report for the as-built documentation. Nothing on the server is changed. Hover over an option for details." Foreground="#555555" TextWrapping="Wrap" Margin="0,2,0,12"/>')
+    [void]$Xaml.Append('<Grid Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>')
+    [void]$Xaml.Append('<Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>')
+    [void]$Xaml.Append('<TextBlock Grid.Row="0" Text="Customer name" VerticalAlignment="Center"/><TextBox Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" x:Name="CustomerName" Margin="0,3" Padding="2" ToolTip="Shown in the report header and on the cover page"/>')
+    [void]$Xaml.Append('<TextBlock Grid.Row="1" Text="Prepared by" VerticalAlignment="Center"/><TextBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" x:Name="PreparedBy" Margin="0,3" Padding="2" ToolTip="Your name and company, shown on the cover page. Leave empty to leave it out"/>')
+    [void]$Xaml.Append('<TextBlock Grid.Row="2" Text="Output folder" VerticalAlignment="Center"/><TextBox Grid.Row="2" Grid.Column="1" x:Name="OutputRoot" Margin="0,3" Padding="2" ToolTip="A time stamped folder, and a zip of it, is created here for every run"/>')
+    [void]$Xaml.Append('<Button Grid.Row="2" Grid.Column="2" x:Name="Browse" Content="Browse..." Margin="6,3,0,3" Padding="10,0"/>')
+    [void]$Xaml.Append('<TextBlock Grid.Row="3" Text="Paper size" VerticalAlignment="Center"/><ComboBox Grid.Row="3" Grid.Column="1" x:Name="PaperSize" Width="120" HorizontalAlignment="Left" Margin="0,3" ToolTip="For the PDF and Word documents, landscape"><ComboBoxItem Content="Letter"/><ComboBoxItem Content="A4"/></ComboBox>')
+    [void]$Xaml.Append('</Grid>')
+    [void]$Xaml.Append('<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>')
+    foreach ($Column in @(@{ Index = 0; Groups = @("Formats", "Report") }, @{ Index = 1; Groups = @("Collect") })) {
+        [void]$Xaml.Append('<StackPanel Grid.Column="' + $Column.Index + '" Margin="' + $(if ($Column.Index -eq 0) { "0,0,6,0" } else { "6,0,0,0" }) + '">')
+        foreach ($GroupName in $Column.Groups) {
+            [void]$Xaml.Append('<GroupBox Header="' + [System.Security.SecurityElement]::Escape($Groups[$GroupName]) + '" Margin="0,0,0,8" Padding="6"><StackPanel>')
+            if ($GroupName -eq "Formats") { [void]$Xaml.Append('<CheckBox Content="HTML report" IsChecked="True" IsEnabled="False" Margin="0,2"/>') }
+            foreach ($Option in @($Options | Where-Object { $_.Group -eq $GroupName })) {
+                [void]$Xaml.Append('<CheckBox x:Name="cb' + $Option.Variable + '" Content="' + [System.Security.SecurityElement]::Escape($Option.Label) + '" ToolTip="' + [System.Security.SecurityElement]::Escape($Option.Tip) + '" Margin="0,2"/>')
+            }
+            [void]$Xaml.Append('</StackPanel></GroupBox>')
+        }
+        [void]$Xaml.Append('</StackPanel>')
+    }
+    [void]$Xaml.Append('</Grid>')
+    [void]$Xaml.Append('<StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">')
+    [void]$Xaml.Append('<Button x:Name="Start" Content="Start" Width="90" IsDefault="True" Margin="0,0,8,0" Padding="0,4"/><Button x:Name="Cancel" Content="Cancel" Width="90" IsCancel="True" Padding="0,4"/>')
+    [void]$Xaml.Append('</StackPanel></StackPanel></Window>')
+
+    try {
+        $Reader = New-Object System.Xml.XmlNodeReader ([xml]$Xaml.ToString())
+        $Window = [System.Windows.Markup.XamlReader]::Load($Reader)
+    }
+    catch {
+        Write-Host "Could not create the options window: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "Continuing with the settings at the top of the script." -ForegroundColor Yellow
+        return $true
+    }
+
+    # Fill in the window from the settings
+    $TextCustomerName = $Window.FindName("CustomerName")
+    $TextPreparedBy = $Window.FindName("PreparedBy")
+    $TextOutputRoot = $Window.FindName("OutputRoot")
+    $ComboPaperSize = $Window.FindName("PaperSize")
+    $TextCustomerName.Text = $script:CustomerName
+    $TextPreparedBy.Text = $script:PreparedBy
+    $TextOutputRoot.Text = $script:OutputRoot
+    $ComboPaperSize.SelectedIndex = $(if ($script:PaperSize -eq "A4") { 1 } else { 0 })
+    $CheckBoxes = @{}
+    foreach ($Option in $Options) {
+        $CheckBox = $Window.FindName("cb$($Option.Variable)")
+        $CheckBox.IsChecked = [bool](Get-Variable -Name $Option.Variable -Scope Script -ValueOnly)
+        $CheckBoxes[$Option.Variable] = $CheckBox
+    }
+
+    # Options that only apply when another option is on
+    $Dependencies = @{ "IncludeBuiltInObjects" = "DocumentDeployRObjects"; "VerboseLogging" = "WriteLog" }
+    $UpdateDependencies = {
+        foreach ($Child in $Dependencies.Keys) { $CheckBoxes[$Child].IsEnabled = [bool]$CheckBoxes[$Dependencies[$Child]].IsChecked }
+    }
+    foreach ($Parent in @($Dependencies.Values | Sort-Object -Unique)) {
+        $CheckBoxes[$Parent].Add_Click($UpdateDependencies)
+    }
+    & $UpdateDependencies
+
+    $Window.FindName("Browse").Add_Click({
+        $Dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+        $Dialog.Description = "Folder for the DeployR documentation output"
+        if ($TextOutputRoot.Text -and (Test-Path -LiteralPath $TextOutputRoot.Text)) { $Dialog.SelectedPath = $TextOutputRoot.Text }
+        if ($Dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $TextOutputRoot.Text = $Dialog.SelectedPath }
+    })
+    $Window.FindName("Start").Add_Click({
+        if ([string]::IsNullOrWhiteSpace($TextOutputRoot.Text)) {
+            [void][System.Windows.MessageBox]::Show("Enter an output folder.", "DeployR documentation")
+            return
+        }
+        $Window.DialogResult = $true
+    })
+
+    if (-not $Window.ShowDialog()) { return $false }
+
+    # Write the choices back to the settings
+    $script:CustomerName = $TextCustomerName.Text.Trim()
+    $script:PreparedBy = $TextPreparedBy.Text.Trim()
+    $script:OutputRoot = $TextOutputRoot.Text.Trim()
+    $script:PaperSize = "$($ComboPaperSize.SelectedItem.Content)"
+    foreach ($Option in $Options) {
+        Set-Variable -Name $Option.Variable -Scope Script -Value ([bool]$CheckBoxes[$Option.Variable].IsChecked)
+    }
+    return $true
+}
+
+function ConvertTo-WordText {
+    # Text for a Word run: XML escaped, with the control characters XML does not allow removed
+    param($Value)
+    $Text = (Format-Value $Value) -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]', ''
+    return [System.Security.SecurityElement]::Escape($Text)
+}
+
+function New-WordRun {
+    # A Word run. Text must already be escaped with ConvertTo-WordText
+    param([string]$Text, [switch]$Bold, [switch]$Italic, [string]$Color = "", [int]$Size = 0)
+    $Properties = ""
+    if ($Bold) { $Properties += '<w:b/>' }
+    if ($Italic) { $Properties += '<w:i/>' }
+    if ($Color) { $Properties += '<w:color w:val="' + $Color + '"/>' }
+    if ($Size -gt 0) { $Properties += '<w:sz w:val="' + $Size + '"/><w:szCs w:val="' + $Size + '"/>' }
+    if ($Properties) { $Properties = '<w:rPr>' + $Properties + '</w:rPr>' }
+    return '<w:r>' + $Properties + '<w:t xml:space="preserve">' + $Text + '</w:t></w:r>'
+}
+
+function New-WordParagraph {
+    # A Word paragraph with an optional style
+    param([string]$Text, [string]$Style = "", [switch]$Bold, [switch]$PageBreakBefore)
+    $Properties = ""
+    if ($Style) { $Properties += '<w:pStyle w:val="' + $Style + '"/>' }
+    if ($PageBreakBefore) { $Properties += '<w:pageBreakBefore/>' }
+    if ($Properties) { $Properties = '<w:pPr>' + $Properties + '</w:pPr>' }
+    $Run = ""
+    if ($Text) { $Run = New-WordRun -Text (ConvertTo-WordText $Text) -Bold:$Bold }
+    return '<w:p>' + $Properties + $Run + '</w:p>'
+}
+
+function New-WordCell {
+    # A Word table cell. Text must already be escaped with ConvertTo-WordText
+    param([string]$Text, [int]$Width, [string]$Fill = "", [switch]$Bold)
+    $Shading = ""
+    if ($Fill) { $Shading = '<w:shd w:val="clear" w:color="auto" w:fill="' + $Fill + '"/>' }
+    $Run = ""
+    if ($Text) { $Run = New-WordRun -Text $Text -Bold:$Bold }
+    return '<w:tc><w:tcPr><w:tcW w:w="' + $Width + '" w:type="dxa"/>' + $Shading + '</w:tcPr><w:p>' + $Run + '</w:p></w:tc>'
+}
+
+function New-WordTable {
+    # A Word table with a header row that repeats on every page. Rows are not split across pages.
+    # Status cells (Warning, OK, Info) get the same colors as in the HTML report
+    param($Rows, [int]$ContentWidth)
+    $RowArray = @(foreach ($Row in $Rows) { if ($null -ne $Row) { $Row } })
+    if ($RowArray.Count -eq 0) { return "" }
+    $Columns = @(foreach ($Property in $RowArray[0].PSObject.Properties) { $Property.Name })
+
+    # Column widths in proportion to the longest text in each column (at most 50 characters), and never narrower
+    # than the longest word in the column header (bold) or 8 characters
+    $Weights = @(foreach ($Column in $Columns) {
+        $Longest = 0
+        foreach ($Row in $RowArray) {
+            $Length = (Format-Value $Row.$Column).Length
+            if ($Length -gt $Longest) { $Longest = $Length }
+        }
+        $HeaderWord = 0
+        foreach ($Word in ($Column -split '\s+')) { if ($Word.Length -gt $HeaderWord) { $HeaderWord = $Word.Length } }
+        [math]::Max([math]::Max([math]::Min($Longest, 50) + 2, $HeaderWord + 3), 8)
+    })
+    $WeightSum = 0
+    foreach ($Weight in $Weights) { $WeightSum += $Weight }
+    $Widths = @(foreach ($Weight in $Weights) { [int][math]::Floor($ContentWidth * $Weight / $WeightSum) })
+
+    $Sb = New-Object System.Text.StringBuilder
+    [void]$Sb.Append('<w:tbl><w:tblPr><w:tblStyle w:val="ReportTable"/><w:tblW w:w="' + $ContentWidth + '" w:type="dxa"/><w:tblLayout w:type="fixed"/>')
+    [void]$Sb.Append('<w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr><w:tblGrid>')
+    foreach ($Width in $Widths) { [void]$Sb.Append('<w:gridCol w:w="' + $Width + '"/>') }
+    [void]$Sb.Append('</w:tblGrid><w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>')
+    for ($i = 0; $i -lt $Columns.Count; $i++) { [void]$Sb.Append((New-WordCell -Text (ConvertTo-WordText $Columns[$i]) -Width $Widths[$i] -Fill "E8EEF7" -Bold)) }
+    [void]$Sb.Append('</w:tr>')
+    foreach ($Row in $RowArray) {
+        [void]$Sb.Append('<w:tr><w:trPr><w:cantSplit/></w:trPr>')
+        for ($i = 0; $i -lt $Columns.Count; $i++) {
+            $Column = $Columns[$i]
+            $ColumnWidth = $Widths[$i]
+            $Value = $Row.$Column
+            $Fill = ""
+            $IsWarning = $false
+            switch -CaseSensitive ("$Value") {
+                "Warning" { $Fill = "FDE2B8"; $IsWarning = $true }
+                "OK"      { $Fill = "D9F0D9" }
+                "Info"    { $Fill = "DFE9F7" }
+            }
+            [void]$Sb.Append((New-WordCell -Text (ConvertTo-WordText $Value) -Width $ColumnWidth -Fill $Fill -Bold:$IsWarning))
+        }
+        [void]$Sb.Append('</w:tr>')
+    }
+    # An empty paragraph after the table keeps two tables in a row from merging
+    [void]$Sb.Append('</w:tbl><w:p><w:pPr><w:spacing w:after="120"/></w:pPr></w:p>')
+    return $Sb.ToString()
+}
+
+function Export-WordReport {
+    # Writes the report as a Word document (.docx) with Open XML: cover page, table of contents, one heading per
+    # section and table, and page numbers. Microsoft Word is not needed. Landscape, in the paper size from $PaperSize
+    param([string]$Path)
+    Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
+    if ($PaperSize -eq "A4") { $PageWidth = 16838; $PageHeight = 11906 } else { $PageWidth = 15840; $PageHeight = 12240 }
+    $Margin = 720
+    $ContentWidth = $PageWidth - (2 * $Margin)
+    $Now = Get-Date
+    $Collected = $Now.ToString("yyyy-MM-dd HH:mm")
+
+    # Body: cover page, table of contents, sections
+    $Body = New-Object System.Text.StringBuilder
+    [void]$Body.Append((New-WordParagraph -Text "DeployR Quick Start Package" -Style "Title"))
+    [void]$Body.Append((New-WordParagraph -Text "Documentation data" -Style "Subtitle"))
+    $CoverLines = New-Object System.Collections.Generic.List[string]
+    $CoverLines.Add("Customer: $CustomerName")
+    $CoverLines.Add("Server: $Fqdn")
+    $CoverLines.Add("Collected: $Collected")
+    if ($PreparedBy) { $CoverLines.Add("Prepared by: $PreparedBy") }
+    $CoverLines.Add("Script version: $ScriptVersion")
+    foreach ($Line in $CoverLines) { [void]$Body.Append((New-WordParagraph -Text $Line)) }
+
+    [void]$Body.Append((New-WordParagraph -Text "Contents" -Style "TOCHeading" -PageBreakBefore))
+    [void]$Body.Append('<w:p><w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-2" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>')
+    [void]$Body.Append('<w:r><w:t xml:space="preserve">Right-click here and choose Update Field to build the table of contents.</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>')
+
+    foreach ($Key in $SectionTitles.Keys) {
+        if ($Report[$Key].Count -eq 0) { continue }
+        [void]$Body.Append((New-WordParagraph -Text $SectionTitles[$Key] -Style "Heading1"))
+        foreach ($Block in $Report[$Key]) {
+            [void]$Body.Append((New-WordParagraph -Text $Block.Title -Style "Heading2"))
+            if ($Block.Note) { [void]$Body.Append((New-WordParagraph -Text $Block.Note -Style "Note")) }
+            if ($Block.Data.Count -gt 0) { [void]$Body.Append((New-WordTable -Rows $Block.Data -ContentWidth $ContentWidth)) }
+            elseif (-not $Block.Note) { [void]$Body.Append((New-WordParagraph -Text "Nothing found." -Style "Note")) }
+        }
+    }
+
+    $Document = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>' +
+        $Body.ToString() +
+        '<w:sectPr><w:footerReference w:type="default" r:id="rId2"/><w:pgSz w:w="' + $PageWidth + '" w:h="' + $PageHeight + '" w:orient="landscape"/>' +
+        '<w:pgMar w:top="' + $Margin + '" w:right="' + $Margin + '" w:bottom="' + $Margin + '" w:left="' + $Margin + '" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr>' +
+        '</w:body></w:document>'
+
+    $FooterText = ConvertTo-WordText "$CustomerName, $Fqdn, DeployR documentation data, collected $Collected. Page "
+    $Footer = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:pStyle w:val="Footer"/></w:pPr>' +
+        '<w:r><w:t xml:space="preserve">' + $FooterText + '</w:t></w:r>' +
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>' +
+        '</w:p></w:ftr>'
+
+    $Styles = @'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:docDefaults>
+<w:rPrDefault><w:rPr><w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI" w:eastAsia="Segoe UI" w:cs="Segoe UI"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:lang w:val="en-US"/></w:rPr></w:rPrDefault>
+<w:pPrDefault><w:pPr><w:spacing w:after="80" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault>
+</w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>
+<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:before="2400" w:after="120"/></w:pPr><w:rPr><w:b/><w:color w:val="1F3B63"/><w:sz w:val="56"/><w:szCs w:val="56"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Subtitle"><w:name w:val="Subtitle"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="600"/></w:pPr><w:rPr><w:color w:val="4A6FA5"/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:pageBreakBefore/><w:pBdr><w:bottom w:val="single" w:sz="12" w:space="4" w:color="4A6FA5"/></w:pBdr><w:spacing w:before="0" w:after="200"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:color w:val="1F3B63"/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="60"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:color w:val="222222"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:customStyle="1" w:styleId="Note"><w:name w:val="Note"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:after="60"/></w:pPr><w:rPr><w:i/><w:color w:val="555555"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="TOCHeading"><w:name w:val="TOC Heading"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:spacing w:after="200"/></w:pPr><w:rPr><w:b/><w:color w:val="1F3B63"/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Footer"><w:name w:val="footer"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="0"/></w:pPr><w:rPr><w:color w:val="777777"/><w:sz w:val="16"/><w:szCs w:val="16"/></w:rPr></w:style>
+<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>
+<w:style w:type="table" w:customStyle="1" w:styleId="ReportTable"><w:name w:val="Report Table"/><w:basedOn w:val="TableNormal"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="16"/><w:szCs w:val="16"/></w:rPr><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="BBBBBB"/><w:left w:val="single" w:sz="4" w:space="0" w:color="BBBBBB"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="BBBBBB"/><w:right w:val="single" w:sz="4" w:space="0" w:color="BBBBBB"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="BBBBBB"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="BBBBBB"/></w:tblBorders><w:tblCellMar><w:top w:w="20" w:type="dxa"/><w:left w:w="60" w:type="dxa"/><w:bottom w:w="20" w:type="dxa"/><w:right w:w="60" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>
+</w:styles>
+'@
+
+    $ContentTypes = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+        '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
+        '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>' +
+        '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>' +
+        '</Types>'
+    $PackageRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>' +
+        '</Relationships>'
+    $DocumentRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>' +
+        '</Relationships>'
+    $Creator = $(if ($PreparedBy) { $PreparedBy } else { "$env:USERDOMAIN\$env:USERNAME" })
+    $Core = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
+        '<dc:title>' + (ConvertTo-WordText "DeployR documentation data, $Fqdn") + '</dc:title>' +
+        '<dc:creator>' + (ConvertTo-WordText $Creator) + '</dc:creator>' +
+        '<dcterms:created xsi:type="dcterms:W3CDTF">' + $Now.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") + '</dcterms:created>' +
+        '</cp:coreProperties>'
+
+    $Parts = [ordered]@{
+        "[Content_Types].xml"          = $ContentTypes
+        "_rels/.rels"                  = $PackageRels
+        "docProps/core.xml"            = $Core
+        "word/document.xml"            = $Document
+        "word/styles.xml"              = $Styles
+        "word/footer1.xml"             = $Footer
+        "word/_rels/document.xml.rels" = $DocumentRels
+    }
+    $Encoding = New-Object System.Text.UTF8Encoding($false)
+    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
+    $Stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::CreateNew)
+    try {
+        $Zip = New-Object System.IO.Compression.ZipArchive($Stream, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($PartName in $Parts.Keys) {
+                $Entry = $Zip.CreateEntry($PartName)
+                $Writer = New-Object System.IO.StreamWriter($Entry.Open(), $Encoding)
+                try { $Writer.Write($Parts[$PartName]) }
+                finally { $Writer.Dispose() }
+            }
+        }
+        finally { $Zip.Dispose() }
+    }
+    finally { $Stream.Dispose() }
+}
+
+function Find-PdfBrowser {
+    # Returns the path of Microsoft Edge or Google Chrome, used to print the HTML report to PDF, or $null
+    $Candidates = @(
+        "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+        "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
+        "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
+        "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe"
+    )
+    foreach ($Candidate in $Candidates) {
+        if ($Candidate -and (Test-Path -LiteralPath $Candidate)) { return $Candidate }
+    }
+    return $null
+}
+
+function Export-PdfReport {
+    # Prints the HTML report to PDF with Microsoft Edge or Google Chrome (headless). When no browser is found,
+    # or the browser does not create the file, saves the Word document as PDF with Microsoft Word (if installed).
+    # Returns how the PDF was created
+    param([string]$HtmlFile, [string]$PdfFile, [string]$WordFile)
+    $Browser = Find-PdfBrowser
+    if ($Browser) {
+        # A separate browser profile, so a browser that is already open does not take over the print job
+        $ProfileFolder = Join-Path -Path $env:TEMP -ChildPath "DeployR_Documentation_Browser_$PID"
+        $Uri = ([System.Uri]$HtmlFile).AbsoluteUri
+        $Arguments = @(
+            "--headless"
+            "--disable-gpu"
+            "--no-first-run"
+            "--no-default-browser-check"
+            "--disable-extensions"
+            "--user-data-dir=""$ProfileFolder"""
+            "--no-pdf-header-footer"
+            "--print-to-pdf=""$PdfFile"""
+            """$Uri"""
+        )
+        Write-Log -Message "Printing the PDF with $($Browser): $($Arguments -join ' ')"
+        $Process = Start-Process -FilePath $Browser -ArgumentList $Arguments -PassThru -WindowStyle Hidden
+        if (-not $Process.WaitForExit(180000)) {
+            try { $Process.Kill() } catch { }
+            Write-Log -Message "The browser did not finish printing within 3 minutes" -Type 2
+        }
+        Start-Sleep -Seconds 1
+        Remove-Item -LiteralPath $ProfileFolder -Recurse -Force -ErrorAction SilentlyContinue
+        if ((Test-Path -LiteralPath $PdfFile) -and (Get-Item -LiteralPath $PdfFile).Length -gt 0) {
+            return "printed from the HTML report with $(Split-Path -Path $Browser -Leaf)"
+        }
+        Write-Log -Message "$(Split-Path -Path $Browser -Leaf) did not create $PdfFile (exit code $($Process.ExitCode))" -Type 2
+    }
+    else {
+        Write-Log -Message "Microsoft Edge or Google Chrome not found" -Type 2
+    }
+
+    if ($WordFile -and (Test-Path -LiteralPath $WordFile)) {
+        $Word = $null
+        try { $Word = New-Object -ComObject Word.Application -ErrorAction Stop }
+        catch { Write-Log -Message "Microsoft Word is not available: $($_.Exception.Message)" -Type 2 }
+        if ($Word) {
+            try {
+                $Word.Visible = $false
+                $Word.DisplayAlerts = 0
+                $Doc = $Word.Documents.Open($WordFile, $false, $true)
+                foreach ($Toc in @($Doc.TablesOfContents)) { [void]$Toc.Update() }
+                $Doc.SaveAs2($PdfFile, 17) # 17 = wdFormatPDF
+                $Doc.Close($false)
+            }
+            finally {
+                $Word.Quit()
+                [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($Word)
+            }
+            if (Test-Path -LiteralPath $PdfFile) { return "saved from the Word document with Microsoft Word" }
+        }
+    }
+    throw "No PDF created. Install Microsoft Edge or Google Chrome, or export the Word document and save it as PDF on another computer"
+}
+
 function ConvertTo-HtmlTable {
     param($Rows)
     $Fragment = (@($Rows) | ConvertTo-Html -Fragment) -join "`n"
@@ -806,7 +1288,7 @@ function ConvertTo-HtmlTable {
 # Prepare
 #--------------------------------
 
-$ScriptVersion = "1.2.0.0"
+$ScriptVersion = "1.4.0.0"
 
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $IsAdmin) {
@@ -817,6 +1299,15 @@ if (-not [Environment]::Is64BitProcess) {
     Write-Host "Run the script in 64-bit PowerShell, the 2Pint registry settings are in the 64-bit registry view." -ForegroundColor Red
     Exit 1
 }
+
+# Options window, filled in from the settings at the top of the script
+if ($ShowUI) {
+    if (-not (Show-OptionsWindow)) {
+        Write-Host "Cancelled, nothing was collected." -ForegroundColor Yellow
+        Exit 0
+    }
+}
+if ($PaperSize -notin @("Letter", "A4")) { $PaperSize = "Letter" }
 
 # Allow TLS 1.2 for the REST calls in Windows PowerShell 5.1
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -854,10 +1345,11 @@ Write-Log -Message "Operating system: $([Environment]::OSVersion.VersionString)"
 Write-Log -Message "PowerShell: $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition)), host: $($Host.Name), runtime: $FrameworkDescription"
 Write-Log -Message "Culture: $((Get-Culture).Name), UI culture: $((Get-UICulture).Name) (the HTTP.sys binding parser expects English netsh output)"
 Write-Log -Message "SqlClient: $SqlClientAssembly"
-Write-Log -Message ("Settings: MaskSecrets=$MaskSecrets, MeasureFolderSizes=$MeasureFolderSizes, ListImageFiles=$ListImageFiles, QuerySQL=$QuerySQL, " +
+Write-Log -Message ("Settings: MeasureFolderSizes=$MeasureFolderSizes, ListImageFiles=$ListImageFiles, QuerySQL=$QuerySQL, " +
     "ListDeployRDatabaseTables=$ListDeployRDatabaseTables, DocumentDeployRObjects=$DocumentDeployRObjects, IncludeBuiltInObjects=$IncludeBuiltInObjects, " +
     "ExportDeployRSchema=$ExportDeployRSchema, QueryStifleRApi=$QueryStifleRApi, GatherEntraAppPermissions=$GatherEntraAppPermissions, " +
-    "ExcludeClientStateRegistry=$ExcludeClientStateRegistry, VerboseLogging=$VerboseLogging")
+    "ExcludeClientStateRegistry=$ExcludeClientStateRegistry, VerboseLogging=$VerboseLogging, ShowUI=$ShowUI, " +
+    "ExportWord=$ExportWord, ExportPdf=$ExportPdf, ExportJson=$ExportJson, PaperSize=$PaperSize")
 Write-Log -Message "Output folder: $OutputFolder"
 if ($VerboseLogging) {
     $LoadedModules = New-Object System.Collections.Generic.List[string]
@@ -1577,7 +2069,7 @@ try {
         $References = @()
         if ($ScriptFiles.Count -gt 0) {
             $References = @(Select-String -LiteralPath ($ScriptFiles | ForEach-Object { $_.FullName }) -Pattern $Patterns -SimpleMatch -ErrorAction SilentlyContinue | Select-Object -First 100 | ForEach-Object {
-                $Text = $_.Line.Trim()
+                $Text = Protect-Text $_.Line.Trim()
                 if ($Text.Length -gt 200) { $Text = $Text.Substring(0, 200) + " ..." }
                 [PSCustomObject]@{ File = $_.Path.Substring($Folder.Length).TrimStart('\'); Line = $_.LineNumber; Text = $Text }
             })
@@ -2538,7 +3030,7 @@ try {
             Task       = "$($_.TaskPath)$($_.TaskName)"
             State      = "$($_.State)"
             RunAs      = $_.Principal.UserId
-            Action     = (@($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)".Trim() }) -join "; ")
+            Action     = (@($_.Actions | ForEach-Object { Protect-Text ("$($_.Execute) $($_.Arguments)".Trim()) }) -join "; ")
             LastRun    = $(if ($Info -and $Info.LastRunTime -and $Info.LastRunTime.Year -gt 2000) { $Info.LastRunTime.ToString("yyyy-MM-dd HH:mm") } else { "" })
             LastResult = $(if ($Info) { "0x{0:X}" -f $Info.LastTaskResult } else { "" })
             NextRun    = $(if ($Info -and $Info.NextRunTime) { $Info.NextRunTime.ToString("yyyy-MM-dd HH:mm") } else { "" })
@@ -2627,15 +3119,15 @@ Add-Block -Section "Manual" -Title "Information this script cannot collect" -Dat
 # Summary
 #--------------------------------
 
-Add-Block -Section "Summary" -Title "About this report" -Data ([ordered]@{
-    "Customer"         = $CustomerName
-    "Server"           = $Fqdn
-    "Collected"        = (Get-Date).ToString("yyyy-MM-dd HH:mm")
-    "Collected by"     = "$env:USERDOMAIN\$env:USERNAME"
-    "PowerShell"       = $PSVersionTable.PSVersion.ToString()
-    "Script version"   = $ScriptVersion
-    "Secrets masked"   = $MaskSecrets
-})
+$AboutReport = [ordered]@{ "Customer" = $CustomerName }
+if ($PreparedBy) { $AboutReport["Prepared by"] = $PreparedBy }
+$AboutReport["Server"] = $Fqdn
+$AboutReport["Collected"] = (Get-Date).ToString("yyyy-MM-dd HH:mm")
+$AboutReport["Collected by"] = "$env:USERDOMAIN\$env:USERNAME"
+$AboutReport["PowerShell"] = $PSVersionTable.PSVersion.ToString()
+$AboutReport["Script version"] = $ScriptVersion
+$AboutReport["Secrets"] = "Redacted (always)"
+Add-Block -Section "Summary" -Title "About this report" -Data $AboutReport
 $StatusOrder = @{ "Warning" = 0; "Info" = 1; "OK" = 2 }
 Add-Block -Section "Summary" -Title "Checks" -Data ($Findings | Sort-Object @{ Expression = { $StatusOrder[$_.Status] } }, Area) -Note "Warning = differs from the recommended build or needs attention. Info = worth recording in the documentation."
 Add-Block -Section "Issues" -Title "Information that could not be collected" -Data $Issues
@@ -2665,12 +3157,25 @@ td.warn { background: #fde2b8; font-weight: 600; }
 td.ok { background: #d9f0d9; }
 td.info { background: #dfe9f7; }
 ul.toc { columns: 2; }
+@page { size: $($PaperSize.ToLower()) landscape; margin: 12mm; }
+@media print {
+  body { margin: 0; font-size: 8pt; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  h1 { font-size: 16pt; }
+  h2 { font-size: 13pt; page-break-before: always; margin-top: 0; }
+  h3 { font-size: 10pt; page-break-after: avoid; }
+  p.note { page-break-after: avoid; }
+  table { width: 100%; }
+  th, td { padding: 2px 4px; overflow-wrap: anywhere; }
+  tr { page-break-inside: avoid; }
+}
 "@
 
 $Sb = New-Object System.Text.StringBuilder
 [void]$Sb.AppendLine("<!DOCTYPE html><html><head><meta charset=""utf-8""><title>DeployR documentation data - $([System.Net.WebUtility]::HtmlEncode($Fqdn))</title><style>$Css</style></head><body>")
 [void]$Sb.AppendLine("<h1>DeployR Quick Start Package, documentation data</h1>")
-[void]$Sb.AppendLine("<p class=""meta"">$([System.Net.WebUtility]::HtmlEncode($CustomerName)), $([System.Net.WebUtility]::HtmlEncode($Fqdn)), collected $((Get-Date).ToString('yyyy-MM-dd HH:mm'))</p>")
+$MetaText = "$CustomerName, $Fqdn, collected $((Get-Date).ToString('yyyy-MM-dd HH:mm'))"
+if ($PreparedBy) { $MetaText = "$MetaText, prepared by $PreparedBy" }
+[void]$Sb.AppendLine("<p class=""meta"">$([System.Net.WebUtility]::HtmlEncode($MetaText))</p>")
 
 [void]$Sb.AppendLine("<ul class=""toc"">")
 $SectionIndex = 0
@@ -2694,23 +3199,62 @@ foreach ($Key in $SectionTitles.Keys) {
 }
 [void]$Sb.AppendLine("</body></html>")
 [System.IO.File]::WriteAllText($HtmlFile, $Sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+$WrittenFiles = New-Object System.Collections.Generic.List[string]
+$WrittenFiles.Add($HtmlFile)
+Write-Log -Message "Written: $HtmlFile"
+
+# Word document, written directly as .docx (Microsoft Word is not needed)
+$WordFile = Join-Path -Path $OutputFolder -ChildPath "$BaseName.docx"
+if ($ExportWord) {
+    try {
+        Export-WordReport -Path $WordFile
+        $WrittenFiles.Add($WordFile)
+        Write-Log -Message "Written: $WordFile"
+    }
+    catch {
+        Write-Host "  Could not write the Word document: $(Get-ErrorText $_)" -ForegroundColor Yellow
+        $WordFile = $null
+    }
+}
+else { $WordFile = $null }
 
 # JSON copy of the same data
-$Export = [ordered]@{
-    Customer      = $CustomerName
-    Server        = $Fqdn
-    Collected     = (Get-Date).ToString("s")
-    ScriptVersion = $ScriptVersion
-    Sections      = [ordered]@{}
+if ($ExportJson) {
+    try {
+        $Export = [ordered]@{
+            Customer      = $CustomerName
+            PreparedBy    = $PreparedBy
+            Server        = $Fqdn
+            Collected     = (Get-Date).ToString("s")
+            ScriptVersion = $ScriptVersion
+            Sections      = [ordered]@{}
+        }
+        foreach ($Key in $SectionTitles.Keys) {
+            $Export.Sections[$SectionTitles[$Key]] = @($Report[$Key] | ForEach-Object { [ordered]@{ Title = $_.Title; Note = $_.Note; Data = $_.Data } })
+        }
+        [System.IO.File]::WriteAllText($JsonFile, ($Export | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
+        $WrittenFiles.Add($JsonFile)
+        Write-Log -Message "Written: $JsonFile"
+    }
+    catch { Write-Host "  Could not write the JSON file: $(Get-ErrorText $_)" -ForegroundColor Yellow }
 }
-foreach ($Key in $SectionTitles.Keys) {
-    $Export.Sections[$SectionTitles[$Key]] = @($Report[$Key] | ForEach-Object { [ordered]@{ Title = $_.Title; Note = $_.Note; Data = $_.Data } })
-}
-[System.IO.File]::WriteAllText($JsonFile, ($Export | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
 
-# Full 2Pint registry export (secrets masked)
+# Full 2Pint registry export (secrets redacted)
 $RegistryDump | Export-Csv -Path $RegistryFile -NoTypeInformation -Encoding UTF8
-Write-Log -Message "Written: $HtmlFile, $JsonFile, $RegistryFile"
+$WrittenFiles.Add($RegistryFile)
+Write-Log -Message "Written: $RegistryFile"
+
+# PDF, printed from the HTML report (or saved from the Word document with Microsoft Word)
+$PdfFile = Join-Path -Path $OutputFolder -ChildPath "$BaseName.pdf"
+if ($ExportPdf) {
+    Write-Host "  Creating the PDF"
+    try {
+        $PdfMethod = Export-PdfReport -HtmlFile $HtmlFile -PdfFile $PdfFile -WordFile $WordFile
+        $WrittenFiles.Add($PdfFile)
+        Write-Log -Message "Written: $PdfFile ($PdfMethod)"
+    }
+    catch { Write-Host "  Could not create the PDF: $(Get-ErrorText $_)" -ForegroundColor Yellow }
+}
 
 # Summary in the log, written before the zip so the log in the zip is complete
 Complete-Step
@@ -2732,6 +3276,8 @@ if ($CreateZip) {
 Write-Host ""
 Write-Host "Done. $WarningCount warning(s), $($Issues.Count) item(s) could not be collected." -ForegroundColor Green
 Write-Host "Report: $HtmlFile"
+if ($WrittenFiles.Contains($WordFile)) { Write-Host "Word:   $WordFile" }
+if ($WrittenFiles.Contains($PdfFile)) { Write-Host "PDF:    $PdfFile" }
 if ($LogFile) { Write-Host "Log:    $LogFile" }
 if ($CreateZip -and $ZipFile) { Write-Host "Zip:    $ZipFile" }
 if ($OpenReport) { Invoke-Item -Path $HtmlFile }
