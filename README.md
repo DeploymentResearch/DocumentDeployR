@@ -1,12 +1,12 @@
 # DocumentDeployR
 
-A PowerShell script that documents a 2Pint Software DeployR server. Run it on the server, and it collects the configuration of DeployR and the rest of the 2Pint stack into a report you can use to write as-built documentation, such as the customer deliverable at the end of a DeployR Quick Start engagement.
+A PowerShell script that documents a 2Pint Software DeployR server. Run it on the server, and it collects the configuration of DeployR and the rest of the 2Pint stack into a report you can use to write as-built documentation, hand over a deployment, or troubleshoot a server.
 
 Think of it as the DeployR equivalent of DocumentCMCB for Configuration Manager.
 
 ## What it documents
 
-The report has one section per chapter of the DeployR Quick Start Package documentation:
+The report has one section per area:
 
 | Section | Contents |
 | --- | --- |
@@ -31,14 +31,21 @@ The report starts with a summary of checks: warnings for things that differ from
 
 ## Output
 
-Each run creates a time stamped folder (and a zip of it) with:
+Each run creates a time stamped folder (and a zip of it) with one report, in the format you choose:
+
+| Report format | File | Notes |
+| --- | --- | --- |
+| HTML (default) | `DeployR_Documentation_<server>.html` | Opens in any browser |
+| Word | `DeployR_Documentation_<server>.docx` | Cover page, table of contents and page numbers. Written directly, Microsoft Word is not needed |
+| PDF | `DeployR_Documentation_<server>.pdf` | Printed with Microsoft Edge or Google Chrome |
+
+If the chosen format can not be created (for example a PDF on a server without a browser or Microsoft Word), the HTML report is written instead.
+
+The folder also contains:
 
 | File | Contents |
 | --- | --- |
-| `DeployR_Documentation_<server>.html` | The report |
-| `DeployR_Documentation_<server>.docx` | The report as a Word document, with cover page, table of contents and page numbers. Written directly, Microsoft Word is not needed |
-| `DeployR_Documentation_<server>.pdf` | The report as a PDF, printed from the HTML report with Microsoft Edge or Google Chrome |
-| `DeployR_Documentation_<server>.json` | The same data, for use in other tools |
+| `DeployR_Documentation_<server>.json` | The same data, for use in other tools (optional) |
 | `DeployR_Documentation_<server>.log` | Log in CMTrace format: environment, section timings, checks, and full error details |
 | `Registry_2PintSoftware.csv` | Every value under `HKLM\SOFTWARE\2Pint Software` |
 | `DeployR_Database_Schema.csv` | Tables and columns of the DeployR database |
@@ -48,7 +55,7 @@ Each run creates a time stamped folder (and a zip of it) with:
 - Run on the DeployR server, as administrator
 - 64-bit Windows PowerShell 5.1 or PowerShell 7
 - The options window needs the Desktop Experience. On Server Core, set `$ShowUI = $false`
-- PDF: Microsoft Edge or Google Chrome. Microsoft Word is used instead when neither is found
+- PDF report: Microsoft Edge or Google Chrome. Microsoft Word is used instead when neither is found
 - Optional: the Graph PowerShell Module (`Microsoft.Graph.Applications`) to document the Entra ID app registration
 - Optional: `sqlite3.exe` to list the database tables when DeployR uses SQLite
 
@@ -61,9 +68,9 @@ Each run creates a time stamped folder (and a zip of it) with:
 .\DocumentDeployR.ps1
 ```
 
-3. In the options window, enter the customer name, choose the report formats and what to collect, and click Start. Hover over an option for details.
+3. In the options window, enter the customer name, choose the report format (HTML, Word or PDF) and what to collect, and click Start. Hover over an option for details.
 
-The report opens when the script is done.
+When the script is done, it shows where the report is saved, with an Open folder button that opens the output folder in Explorer. Without the options window, the paths are shown in the console.
 
 The window is filled in from the settings at the top of the script, so set your usual values there (for example `$PreparedBy` and `$AdditionalPaths`). To run without the window, for example in a remote session or on Server Core, set `$ShowUI = $false` and the script uses the settings as they are.
 
@@ -76,10 +83,9 @@ All settings are variables at the top of the script, and most of them are also i
 | `$ShowUI` | `$true` | Shows the options window at start |
 | `$CustomerName` | `CUSTOMER` | Shown in the report header and on the cover page |
 | `$PreparedBy` | (empty) | Your name and company, shown on the cover page |
-| `$ExportWord` | `$true` | Writes the Word document |
-| `$ExportPdf` | `$true` | Writes the PDF |
-| `$ExportJson` | `$true` | Writes the JSON data |
-| `$PaperSize` | `Letter` | `Letter` or `A4`, landscape, for the Word document and the PDF |
+| `$ReportFormat` | `HTML` | `HTML`, `Word` or `PDF`. One report is written, in this format |
+| `$ExportJson` | `$true` | Also exports the collected data as JSON |
+| `$PaperSize` | `Letter` | `Letter` or `A4`, landscape, for the Word and PDF reports |
 | `$OutputRoot` | `Downloads\DeployR_Documentation` | Where the output folders are created |
 | `$MeasureFolderSizes` | `$true` | Measures folder sizes. Can take a few minutes on a large content store |
 | `$QuerySQL` | `$true` | Queries the local SQL Server instances |

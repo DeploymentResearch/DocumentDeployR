@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-    Gathers the information needed to write the DeployR Quick Start Package documentation.
+    Documents a 2Pint Software DeployR server and the 2Pint products on it.
 
 .DESCRIPTION
-    Run this on the DeployR server at the end of a DeployR Quick Start engagement. It collects the
-    environment values recorded in the "DeployR Quick Start Package Documentation" deliverable and
-    writes them to a report with one section per documentation chapter:
+    Run this on the DeployR server. It collects the configuration of DeployR and the other 2Pint products
+    on the server (StifleR, 2PXE, iPXE Anywhere, BranchCache), and of the SQL Server and IIS they use, and
+    writes it to a report you can use for as-built documentation. The report has one section per area:
 
       3.1 Servers and infrastructure   FQDN, IP, OS, domain, hardware, volumes
       3.2 Service ports                Listening ports, owning process, matching firewall rules
@@ -39,9 +39,9 @@
     running the script, and, only if enabled, sign in to Microsoft Graph.
 
     Output, in a time stamped folder under $OutputRoot (plus a zip of that folder):
-      DeployR_Documentation_<server>.html   The report
-      DeployR_Documentation_<server>.docx   The report as a Word document, with cover page and table of contents ($ExportWord)
-      DeployR_Documentation_<server>.pdf    The report as a PDF ($ExportPdf)
+      DeployR_Documentation_<server>.html   The report, in the format in $ReportFormat: HTML (default), Word (.docx,
+                                            with cover page, table of contents and page numbers) or PDF (.pdf).
+                                            When that format can not be created, the HTML report is written instead
       DeployR_Documentation_<server>.json   The same data, for reuse in other tools ($ExportJson)
       DeployR_Documentation_<server>.log    Log in CMTrace format ($WriteLog)
       Registry_2PintSoftware.csv            All values under HKLM\SOFTWARE\2Pint Software (secrets redacted)
@@ -49,7 +49,7 @@
 
     Requirements: run as Admin, in 64-bit Windows PowerShell 5.1 or PowerShell 7, on the DeployR server.
     The options window needs the Desktop Experience (WPF). On Server Core, set $ShowUI = $false.
-    PDF: Microsoft Edge or Google Chrome, or Microsoft Word as a fallback. The Word document needs nothing extra.
+    PDF report: Microsoft Edge or Google Chrome, or Microsoft Word as a fallback. The Word report needs nothing extra.
     Optional: the Graph PowerShell Module (Microsoft.Graph.Applications) to document the Entra ID app permissions.
     Optional: sqlite3.exe to list the DeployR database tables when DeployR uses SQLite.
 
@@ -75,7 +75,7 @@
     This script is provided "AS IS" with no warranties, confers no rights and
     is not supported by the author. Licensed under the MIT license.
 
-    Version: 1.4.0.0
+    Version: 1.7.2.0
 
     Change history:
     1.0.0.0 - 2026-12-06 - Initial version. Registry locations and checks based on DeployR_Backup.ps1
@@ -112,6 +112,27 @@
                            exported. Task sequence step settings, step definition options and validators are
                            no longer read from the DeployR database (they can contain domain join and other
                            passwords).
+    1.4.1.0 - 2026-12-10 - Made for the community: references to a specific consulting deliverable removed from
+                           the report, the Word document and the comments.
+    1.5.0.0 - 2026-12-10 - One report per run, in the format chosen in $ReportFormat (HTML, Word or PDF), HTML is
+                           the default. A drop-down in the options window. $ExportWord and $ExportPdf are removed.
+                           The HTML report is written instead when the chosen format can not be created.
+    1.5.1.0 - 2026-12-10 - The HTML report is only built when it is used (HTML report, PDF printed by a browser,
+                           or the fallback), not for the Word report.
+    1.6.0.0 - 2026-12-10 - The report is no longer opened when done ($OpenReport removed). The console shows where
+                           it is saved, and with the options window, a completion window shows the paths with an
+                           Open folder button (Explorer, report selected).
+    1.6.1.0 - 2026-12-10 - 9.3: steps in a group are now placed under their task sequence (only the top level
+                           steps have the task sequence version ID), and sorted by OrderNum. IIS MIME check warns
+                           only for missing types the published Remoteinstall folder has files of. The console
+                           lists the warnings, and the console and completion window say where the details are.
+    1.7.0.0 - 2026-12-10 - Dark theme for the options and completion windows: cards with rounded corners, rounded
+                           text boxes, drop-downs and buttons, blue check boxes and primary button, dark tooltips,
+                           and a dark title bar on Windows 11 and Windows Server 2025.
+    1.7.1.0 - 2026-12-10 - Collected by in the report, and the author of the Word report, come from the Prepared by
+                           field (empty when not filled in) instead of the account running the script.
+    1.7.2.0 - 2026-12-10 - The windows, console and report version line use the DocumentDeployR name. Text in the
+                           text boxes lines up with the drop-down text.
 #>
 
 #--------------------------------
@@ -128,15 +149,16 @@ $CustomerName = "CUSTOMER"
 # Prepared by, shown on the report cover (for example your name and company). Leave empty to leave it out
 $PreparedBy = ""
 
-# Report formats. The HTML report is always written.
+# Report format: HTML, Word or PDF. One report is written, in this format.
 # Word: written directly as a .docx file, Microsoft Word is not needed.
-# PDF: printed from the HTML report with Microsoft Edge or Google Chrome (headless), or saved from the Word document
-# with Microsoft Word when no browser is found
-$ExportWord = $true
-$ExportPdf = $true
+# PDF: printed with Microsoft Edge or Google Chrome (headless), or saved with Microsoft Word when no browser is found.
+# When the chosen format can not be created, the HTML report is written instead
+$ReportFormat = "HTML"
+
+# Also export the collected data as JSON, for use in other tools
 $ExportJson = $true
 
-# Paper size for the PDF and Word documents (Letter or A4). The pages are landscape so the wide tables fit
+# Paper size for the Word and PDF reports (Letter or A4). The pages are landscape so the wide tables fit
 $PaperSize = "Letter"
 
 # Output folder (a time stamped subfolder and a zip file are created per run)
@@ -183,7 +205,7 @@ $DeployRExcludeColumnPattern = '(?i)password|secret|privatekey|passcode|token|ha
 # Longest text shown per database column, in characters
 $MaxColumnLength = 150
 
-# Most task sequence runs listed (helps with 11. Validated scenarios)
+# Most task sequence runs listed (useful evidence of tested deployments)
 $MaxTaskSequenceRuns = 25
 
 # sqlite3.exe, only used to list the tables when DeployR uses SQLite (leave as is if not available)
@@ -198,8 +220,7 @@ $GatherEntraAppPermissions = $false
 # DeployR app registration Application (client) ID. Leave empty to read it from the DeployR registry settings
 $EntraAppId = ""
 
-# Open the report when done, and create a zip of the output folder
-$OpenReport = $true
+# Create a zip of the output folder
 $CreateZip = $true
 
 # Write a log file (CMTrace format) to the output folder. It is included in the zip
@@ -244,7 +265,7 @@ $StifleRDatabaseValues = @(
     "LocationDatabasePath"
 )
 
-# Ports to document (from the Service ports table in the documentation)
+# Ports to document (the ports used by the 2Pint products)
 # The DeployR port is read from the DeployR registry, and the SQL Server ports from the SQL registry, so they are not listed here
 $ServicePorts = @(
     [PSCustomObject]@{ Service = "iPXE Anywhere Web Service"; Port = 8051; Protocol = "TCP"; Purpose = "Referenced by the 2PXE service for automation and device approval" }
@@ -841,6 +862,135 @@ function Get-SortedSteps {
     return ,$Sorted
 }
 
+function Get-ThemeResources {
+    # Window resources for the dark theme used by the options and completion windows: colors, rounded text boxes,
+    # buttons (secondary by default, PrimaryButton for the main action), drop-downs, check boxes, tooltips and cards
+    return @'
+<Window.Resources>
+<SolidColorBrush x:Key="TextBrush" Color="#E8ECF2"/>
+<SolidColorBrush x:Key="MutedBrush" Color="#9AA5B5"/>
+<SolidColorBrush x:Key="InputBrush" Color="#283244"/>
+<SolidColorBrush x:Key="InputBorderBrush" Color="#3A475C"/>
+<SolidColorBrush x:Key="AccentBrush" Color="#2C8CF0"/>
+<Style TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource TextBrush}"/></Style>
+<Style x:Key="Label" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource MutedBrush}"/><Setter Property="FontSize" Value="12"/><Setter Property="Margin" Value="2,0,0,5"/></Style>
+<Style x:Key="CardHeader" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource TextBrush}"/><Setter Property="FontSize" Value="14"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,12"/></Style>
+<Style x:Key="Card" TargetType="Border"><Setter Property="Background" Value="#222B3A"/><Setter Property="BorderBrush" Value="#2F3A4C"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="12"/><Setter Property="Padding" Value="18,16"/></Style>
+<Style TargetType="TextBox">
+<Setter Property="Foreground" Value="{StaticResource TextBrush}"/><Setter Property="Background" Value="{StaticResource InputBrush}"/><Setter Property="BorderBrush" Value="{StaticResource InputBorderBrush}"/>
+<Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="0"/><Setter Property="Height" Value="34"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+<Setter Property="CaretBrush" Value="{StaticResource TextBrush}"/><Setter Property="SelectionBrush" Value="{StaticResource AccentBrush}"/>
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+<Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
+<ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+</Border>
+<ControlTemplate.Triggers>
+<Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#4A5B75"/></Trigger>
+<Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}"/></Trigger>
+</ControlTemplate.Triggers>
+</ControlTemplate></Setter.Value></Setter>
+</Style>
+<Style TargetType="Button">
+<Setter Property="Foreground" Value="{StaticResource TextBrush}"/><Setter Property="Background" Value="#2E384A"/><Setter Property="BorderBrush" Value="{StaticResource InputBorderBrush}"/>
+<Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="16,0"/><Setter Property="Height" Value="36"/><Setter Property="MinWidth" Value="96"/><Setter Property="Cursor" Value="Hand"/>
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+<Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
+<ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"/>
+</Border>
+<ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Opacity" Value="0.45"/></Trigger></ControlTemplate.Triggers>
+</ControlTemplate></Setter.Value></Setter>
+<Style.Triggers>
+<Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#38445A"/></Trigger>
+<Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="#2A3343"/></Trigger>
+</Style.Triggers>
+</Style>
+<Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+<Setter Property="Foreground" Value="White"/><Setter Property="Background" Value="#1F80E8"/><Setter Property="BorderBrush" Value="#1F80E8"/>
+<Style.Triggers>
+<Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#3990EE"/><Setter Property="BorderBrush" Value="#3990EE"/></Trigger>
+<Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="#176CC7"/><Setter Property="BorderBrush" Value="#176CC7"/></Trigger>
+</Style.Triggers>
+</Style>
+<Style TargetType="CheckBox">
+<Setter Property="Foreground" Value="{StaticResource TextBrush}"/><Setter Property="Margin" Value="0,5"/><Setter Property="Cursor" Value="Hand"/>
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+<Grid x:Name="Root" Background="Transparent">
+<Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+<Border x:Name="Box" Width="18" Height="18" CornerRadius="5" Background="{StaticResource InputBrush}" BorderBrush="#4A5B75" BorderThickness="1" VerticalAlignment="Center">
+<Path x:Name="Mark" Data="M 3.5,8.5 L 7,12 L 13,5" Stroke="White" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Visibility="Collapsed"/>
+</Border>
+<ContentPresenter Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center"/>
+</Grid>
+<ControlTemplate.Triggers>
+<Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#6A7D99"/></Trigger>
+<Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="Background" Value="{StaticResource AccentBrush}"/><Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource AccentBrush}"/><Setter TargetName="Mark" Property="Visibility" Value="Visible"/></Trigger>
+<Trigger Property="IsEnabled" Value="False"><Setter TargetName="Root" Property="Opacity" Value="0.4"/></Trigger>
+</ControlTemplate.Triggers>
+</ControlTemplate></Setter.Value></Setter>
+</Style>
+<Style TargetType="ComboBoxItem">
+<Setter Property="Foreground" Value="{StaticResource TextBrush}"/><Setter Property="Padding" Value="10,6"/><Setter Property="Cursor" Value="Hand"/>
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
+<Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border>
+<ControlTemplate.Triggers>
+<Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Bd" Property="Background" Value="#34405A"/></Trigger>
+<Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="#2A4E7A"/></Trigger>
+</ControlTemplate.Triggers>
+</ControlTemplate></Setter.Value></Setter>
+</Style>
+<Style TargetType="ComboBox">
+<Setter Property="Foreground" Value="{StaticResource TextBrush}"/><Setter Property="Height" Value="34"/><Setter Property="Cursor" Value="Hand"/>
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
+<Grid x:Name="Root">
+<ToggleButton Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+<ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+<Border x:Name="Bd" Background="{StaticResource InputBrush}" BorderBrush="{StaticResource InputBorderBrush}" BorderThickness="1" CornerRadius="8">
+<Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0" Data="M 0,0 L 4.5,4.5 L 9,0" Stroke="#C3CBD6" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+</Border>
+<ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#4A5B75"/></Trigger></ControlTemplate.Triggers>
+</ControlTemplate></ToggleButton.Template>
+</ToggleButton>
+<ContentPresenter IsHitTestVisible="False" Margin="12,0,32,0" VerticalAlignment="Center" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+<Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
+<Border Background="#222B3A" BorderBrush="{StaticResource InputBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="4" Margin="0,4,0,0" MinWidth="{TemplateBinding ActualWidth}">
+<ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto"><ItemsPresenter/></ScrollViewer>
+</Border>
+</Popup>
+</Grid>
+<ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter TargetName="Root" Property="Opacity" Value="0.4"/></Trigger></ControlTemplate.Triggers>
+</ControlTemplate></Setter.Value></Setter>
+</Style>
+<Style TargetType="ToolTip">
+<Setter Property="Foreground" Value="{StaticResource TextBrush}"/><Setter Property="MaxWidth" Value="380"/>
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToolTip">
+<Border Background="#2E384A" BorderBrush="{StaticResource InputBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="10,7">
+<ContentPresenter><ContentPresenter.Resources><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="Foreground" Value="#E8ECF2"/></Style></ContentPresenter.Resources></ContentPresenter>
+</Border>
+</ControlTemplate></Setter.Value></Setter>
+</Style>
+</Window.Resources>
+'@
+}
+
+function Set-DarkTitleBar {
+    # Dark title bar (Windows 10 20H1 and later) in the window background color (Windows 11 and Windows Server 2025).
+    # Older versions keep the normal title bar
+    param($Window)
+    try {
+        $DwmType = "DeployRDocumentation.Dwm" -as [type]
+        if (-not $DwmType) {
+            Add-Type -Namespace "DeployRDocumentation" -Name "Dwm" -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);' -ErrorAction Stop
+            $DwmType = "DeployRDocumentation.Dwm" -as [type]
+        }
+        $Handle = (New-Object System.Windows.Interop.WindowInteropHelper($Window)).EnsureHandle()
+        $DarkMode = 1
+        [void]$DwmType::DwmSetWindowAttribute($Handle, 20, [ref]$DarkMode, 4)   # DWMWA_USE_IMMERSIVE_DARK_MODE
+        $CaptionColor = 0x0030221B                                                # #1B2230 as 0x00BBGGRR
+        [void]$DwmType::DwmSetWindowAttribute($Handle, 35, [ref]$CaptionColor, 4) # DWMWA_CAPTION_COLOR
+    }
+    catch { }
+}
+
 function Show-OptionsWindow {
     # Shows the options window, filled in from the settings at the top of the script. Returns $true when
     # Start is clicked (the choices are written back to the settings), $false when the window is cancelled.
@@ -861,12 +1011,9 @@ function Show-OptionsWindow {
 
     # Check boxes: the setting they change, the group they are shown in, the label and the tooltip
     $Options = @(
-        [PSCustomObject]@{ Variable = "ExportWord"; Group = "Formats"; Label = "Word document (.docx)"; Tip = "Written directly as a .docx file, with cover page and table of contents. Microsoft Word is not needed." }
-        [PSCustomObject]@{ Variable = "ExportPdf"; Group = "Formats"; Label = "PDF"; Tip = "Printed from the HTML report with Microsoft Edge or Google Chrome. Falls back to Microsoft Word (with the Word document) when no browser is found." }
-        [PSCustomObject]@{ Variable = "ExportJson"; Group = "Formats"; Label = "JSON data"; Tip = "The same data as the report, for use in other tools." }
         [PSCustomObject]@{ Variable = "ExcludeClientStateRegistry"; Group = "Report"; Label = "Leave out client-side deployment state"; Tip = "Registry values DeployR wrote when this server itself was deployed with DeployR. They describe that deployment, not the server." }
-        [PSCustomObject]@{ Variable = "OpenReport"; Group = "Report"; Label = "Open the report when done"; Tip = "Opens the HTML report in the default browser." }
         [PSCustomObject]@{ Variable = "CreateZip"; Group = "Report"; Label = "Create a zip of the output folder"; Tip = "One file to copy from the server or send." }
+        [PSCustomObject]@{ Variable = "ExportJson"; Group = "Report"; Label = "Also export the data as JSON"; Tip = "The same data as the report, for use in other tools." }
         [PSCustomObject]@{ Variable = "WriteLog"; Group = "Report"; Label = "Write a log file (CMTrace format)"; Tip = "Section timings, checks, and full details for anything that could not be collected." }
         [PSCustomObject]@{ Variable = "VerboseLogging"; Group = "Report"; Label = "Verbose logging"; Tip = "Adds every SQL query with row count and column types, for troubleshooting the script itself." }
         [PSCustomObject]@{ Variable = "MeasureFolderSizes"; Group = "Collect"; Label = "Measure folder sizes"; Tip = "Size and file count of the content store and other key folders. Can take a few minutes on a large content store." }
@@ -880,41 +1027,49 @@ function Show-OptionsWindow {
         [PSCustomObject]@{ Variable = "GatherEntraAppPermissions"; Group = "Collect"; Label = "Entra ID app registration (Graph sign-in)"; Tip = "Documents the DeployR app registration and its API permissions. Needs the Graph PowerShell Module and an interactive sign-in." }
     )
     $Groups = [ordered]@{
-        "Formats" = "Report formats (HTML is always written)"
         "Report"  = "Report and log"
         "Collect" = "Data collection"
     }
 
     $Xaml = New-Object System.Text.StringBuilder
     [void]$Xaml.Append('<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" ')
-    [void]$Xaml.Append('Title="DeployR documentation ' + $ScriptVersion + '" Width="780" SizeToContent="Height" WindowStartupLocation="CenterScreen" ResizeMode="NoResize" FontFamily="Segoe UI" FontSize="12">')
-    [void]$Xaml.Append('<StackPanel Margin="16">')
-    [void]$Xaml.Append('<TextBlock Text="DeployR documentation" FontSize="18" FontWeight="SemiBold"/>')
-    [void]$Xaml.Append('<TextBlock Text="Collects the configuration of this DeployR server and the 2Pint products on it, and writes a report for the as-built documentation. Nothing on the server is changed. Hover over an option for details." Foreground="#555555" TextWrapping="Wrap" Margin="0,2,0,12"/>')
-    [void]$Xaml.Append('<Grid Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>')
-    [void]$Xaml.Append('<Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>')
-    [void]$Xaml.Append('<TextBlock Grid.Row="0" Text="Customer name" VerticalAlignment="Center"/><TextBox Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" x:Name="CustomerName" Margin="0,3" Padding="2" ToolTip="Shown in the report header and on the cover page"/>')
-    [void]$Xaml.Append('<TextBlock Grid.Row="1" Text="Prepared by" VerticalAlignment="Center"/><TextBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" x:Name="PreparedBy" Margin="0,3" Padding="2" ToolTip="Your name and company, shown on the cover page. Leave empty to leave it out"/>')
-    [void]$Xaml.Append('<TextBlock Grid.Row="2" Text="Output folder" VerticalAlignment="Center"/><TextBox Grid.Row="2" Grid.Column="1" x:Name="OutputRoot" Margin="0,3" Padding="2" ToolTip="A time stamped folder, and a zip of it, is created here for every run"/>')
-    [void]$Xaml.Append('<Button Grid.Row="2" Grid.Column="2" x:Name="Browse" Content="Browse..." Margin="6,3,0,3" Padding="10,0"/>')
-    [void]$Xaml.Append('<TextBlock Grid.Row="3" Text="Paper size" VerticalAlignment="Center"/><ComboBox Grid.Row="3" Grid.Column="1" x:Name="PaperSize" Width="120" HorizontalAlignment="Left" Margin="0,3" ToolTip="For the PDF and Word documents, landscape"><ComboBoxItem Content="Letter"/><ComboBoxItem Content="A4"/></ComboBox>')
-    [void]$Xaml.Append('</Grid>')
-    [void]$Xaml.Append('<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>')
-    foreach ($Column in @(@{ Index = 0; Groups = @("Formats", "Report") }, @{ Index = 1; Groups = @("Collect") })) {
-        [void]$Xaml.Append('<StackPanel Grid.Column="' + $Column.Index + '" Margin="' + $(if ($Column.Index -eq 0) { "0,0,6,0" } else { "6,0,0,0" }) + '">')
-        foreach ($GroupName in $Column.Groups) {
-            [void]$Xaml.Append('<GroupBox Header="' + [System.Security.SecurityElement]::Escape($Groups[$GroupName]) + '" Margin="0,0,0,8" Padding="6"><StackPanel>')
-            if ($GroupName -eq "Formats") { [void]$Xaml.Append('<CheckBox Content="HTML report" IsChecked="True" IsEnabled="False" Margin="0,2"/>') }
-            foreach ($Option in @($Options | Where-Object { $_.Group -eq $GroupName })) {
-                [void]$Xaml.Append('<CheckBox x:Name="cb' + $Option.Variable + '" Content="' + [System.Security.SecurityElement]::Escape($Option.Label) + '" ToolTip="' + [System.Security.SecurityElement]::Escape($Option.Tip) + '" Margin="0,2"/>')
-            }
-            [void]$Xaml.Append('</StackPanel></GroupBox>')
+    [void]$Xaml.Append('Title="DocumentDeployR ' + $ScriptVersion + '" Width="900" SizeToContent="Height" WindowStartupLocation="CenterScreen" ResizeMode="NoResize" FontFamily="Segoe UI" FontSize="13" Background="#1B2230">')
+    [void]$Xaml.Append((Get-ThemeResources))
+    [void]$Xaml.Append('<StackPanel Margin="24,20,24,20">')
+    # Header
+    [void]$Xaml.Append('<StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8A5;" FontSize="20" VerticalAlignment="Center" Margin="0,0,12,0"/>')
+    [void]$Xaml.Append('<TextBlock Text="DocumentDeployR" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/>')
+    [void]$Xaml.Append('<TextBlock Text="Version ' + $ScriptVersion + '" Style="{StaticResource Label}" VerticalAlignment="Bottom" Margin="12,0,0,3"/></StackPanel>')
+    [void]$Xaml.Append('<TextBlock Text="Documents a DeployR server and the 2Pint products on it. Collects the configuration of this server and writes a report for the as-built documentation. Nothing on the server is changed. Hover over an option for details." Style="{StaticResource Label}" TextWrapping="Wrap" Margin="0,6,0,16"/>')
+    # Report card: customer, prepared by, output folder, format and paper size
+    [void]$Xaml.Append('<Border Style="{StaticResource Card}" Margin="0,0,0,14"><StackPanel><TextBlock Text="Report" Style="{StaticResource CardHeader}"/>')
+    [void]$Xaml.Append('<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>')
+    [void]$Xaml.Append('<Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="14"/><RowDefinition Height="Auto"/><RowDefinition Height="14"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>')
+    [void]$Xaml.Append('<StackPanel Grid.Row="0" Grid.Column="0"><TextBlock Text="Customer name" Style="{StaticResource Label}"/><TextBox x:Name="CustomerName" ToolTip="Shown in the report header and on the cover page"/></StackPanel>')
+    [void]$Xaml.Append('<StackPanel Grid.Row="0" Grid.Column="2"><TextBlock Text="Prepared by" Style="{StaticResource Label}"/><TextBox x:Name="PreparedBy" ToolTip="Your name and company, shown on the cover page. Leave empty to leave it out"/></StackPanel>')
+    [void]$Xaml.Append('<StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3"><TextBlock Text="Output folder" Style="{StaticResource Label}"/>')
+    [void]$Xaml.Append('<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>')
+    [void]$Xaml.Append('<TextBox x:Name="OutputRoot" ToolTip="A time stamped folder, and a zip of it, is created here for every run"/>')
+    [void]$Xaml.Append('<Button Grid.Column="1" x:Name="Browse" Margin="10,0,0,0" Height="34"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE838;" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Browse" VerticalAlignment="Center"/></StackPanel></Button>')
+    [void]$Xaml.Append('</Grid></StackPanel>')
+    [void]$Xaml.Append('<StackPanel Grid.Row="4" Grid.Column="0"><TextBlock Text="Report format" Style="{StaticResource Label}"/><ComboBox x:Name="ReportFormat" ToolTip="One report is written in this format. Word is written directly, Microsoft Word is not needed. PDF is printed with Microsoft Edge or Google Chrome. When the format can not be created, the HTML report is written instead"><ComboBoxItem Content="HTML"/><ComboBoxItem Content="Word"/><ComboBoxItem Content="PDF"/></ComboBox></StackPanel>')
+    [void]$Xaml.Append('<StackPanel Grid.Row="4" Grid.Column="2"><TextBlock Text="Paper size" Style="{StaticResource Label}"/><ComboBox x:Name="PaperSize" ToolTip="For the Word and PDF reports, landscape"><ComboBoxItem Content="Letter"/><ComboBoxItem Content="A4"/></ComboBox></StackPanel>')
+    [void]$Xaml.Append('</Grid></StackPanel></Border>')
+    # Option cards side by side
+    [void]$Xaml.Append('<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>')
+    foreach ($Column in @(@{ Index = 0; Group = "Report" }, @{ Index = 2; Group = "Collect" })) {
+        [void]$Xaml.Append('<Border Grid.Column="' + $Column.Index + '" Style="{StaticResource Card}"><StackPanel>')
+        [void]$Xaml.Append('<TextBlock Text="' + [System.Security.SecurityElement]::Escape($Groups[$Column.Group]) + '" Style="{StaticResource CardHeader}"/>')
+        foreach ($Option in @($Options | Where-Object { $_.Group -eq $Column.Group })) {
+            [void]$Xaml.Append('<CheckBox x:Name="cb' + $Option.Variable + '" Content="' + [System.Security.SecurityElement]::Escape($Option.Label) + '" ToolTip="' + [System.Security.SecurityElement]::Escape($Option.Tip) + '"/>')
         }
-        [void]$Xaml.Append('</StackPanel>')
+        [void]$Xaml.Append('</StackPanel></Border>')
     }
     [void]$Xaml.Append('</Grid>')
-    [void]$Xaml.Append('<StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">')
-    [void]$Xaml.Append('<Button x:Name="Start" Content="Start" Width="90" IsDefault="True" Margin="0,0,8,0" Padding="0,4"/><Button x:Name="Cancel" Content="Cancel" Width="90" IsCancel="True" Padding="0,4"/>')
+    # Buttons
+    [void]$Xaml.Append('<StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">')
+    [void]$Xaml.Append('<Button x:Name="Cancel" IsCancel="True" Margin="0,0,10,0"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE711;" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Cancel" VerticalAlignment="Center"/></StackPanel></Button>')
+    [void]$Xaml.Append('<Button x:Name="Start" IsDefault="True" Style="{StaticResource PrimaryButton}"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE768;" Foreground="White" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Start" Foreground="White" VerticalAlignment="Center"/></StackPanel></Button>')
     [void]$Xaml.Append('</StackPanel></StackPanel></Window>')
 
     try {
@@ -932,10 +1087,16 @@ function Show-OptionsWindow {
     $TextPreparedBy = $Window.FindName("PreparedBy")
     $TextOutputRoot = $Window.FindName("OutputRoot")
     $ComboPaperSize = $Window.FindName("PaperSize")
+    $ComboReportFormat = $Window.FindName("ReportFormat")
     $TextCustomerName.Text = $script:CustomerName
     $TextPreparedBy.Text = $script:PreparedBy
     $TextOutputRoot.Text = $script:OutputRoot
     $ComboPaperSize.SelectedIndex = $(if ($script:PaperSize -eq "A4") { 1 } else { 0 })
+    $ComboReportFormat.SelectedIndex = $(switch ($script:ReportFormat) { "Word" { 1 } "PDF" { 2 } default { 0 } })
+    # The paper size only applies to the Word and PDF reports
+    $UpdatePaperSize = { $ComboPaperSize.IsEnabled = ("$($ComboReportFormat.SelectedItem.Content)" -ne "HTML") }
+    $ComboReportFormat.Add_SelectionChanged($UpdatePaperSize)
+    & $UpdatePaperSize
     $CheckBoxes = @{}
     foreach ($Option in $Options) {
         $CheckBox = $Window.FindName("cb$($Option.Variable)")
@@ -955,18 +1116,20 @@ function Show-OptionsWindow {
 
     $Window.FindName("Browse").Add_Click({
         $Dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-        $Dialog.Description = "Folder for the DeployR documentation output"
+        $Dialog.Description = "Folder for the DocumentDeployR output"
         if ($TextOutputRoot.Text -and (Test-Path -LiteralPath $TextOutputRoot.Text)) { $Dialog.SelectedPath = $TextOutputRoot.Text }
         if ($Dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $TextOutputRoot.Text = $Dialog.SelectedPath }
     })
     $Window.FindName("Start").Add_Click({
         if ([string]::IsNullOrWhiteSpace($TextOutputRoot.Text)) {
-            [void][System.Windows.MessageBox]::Show("Enter an output folder.", "DeployR documentation")
+            [void][System.Windows.MessageBox]::Show("Enter an output folder.", "DocumentDeployR")
             return
         }
         $Window.DialogResult = $true
     })
 
+    $script:UIAvailable = $true
+    Set-DarkTitleBar $Window
     if (-not $Window.ShowDialog()) { return $false }
 
     # Write the choices back to the settings
@@ -974,10 +1137,61 @@ function Show-OptionsWindow {
     $script:PreparedBy = $TextPreparedBy.Text.Trim()
     $script:OutputRoot = $TextOutputRoot.Text.Trim()
     $script:PaperSize = "$($ComboPaperSize.SelectedItem.Content)"
+    $script:ReportFormat = "$($ComboReportFormat.SelectedItem.Content)"
     foreach ($Option in $Options) {
         Set-Variable -Name $Option.Variable -Scope Script -Value ([bool]$CheckBoxes[$Option.Variable].IsChecked)
     }
     return $true
+}
+
+function Show-CompletionWindow {
+    # Shows where the report and the other files were saved, with a button that opens the output folder in Explorer
+    # (report selected). Only used when the options window was shown
+    param([string]$Summary, [string]$ReportFile, [string]$OutputFolder, [string]$ZipFile, [string]$LogFile)
+    $Rows = New-Object System.Collections.Generic.List[object]
+    $Rows.Add(@("Report", $ReportFile))
+    $Rows.Add(@("Folder", $OutputFolder))
+    if ($ZipFile) { $Rows.Add(@("Zip", $ZipFile)) }
+    if ($LogFile) { $Rows.Add(@("Log", $LogFile)) }
+
+    $Xaml = New-Object System.Text.StringBuilder
+    [void]$Xaml.Append('<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" ')
+    [void]$Xaml.Append('Title="DocumentDeployR ' + $ScriptVersion + '" Width="800" SizeToContent="Height" WindowStartupLocation="CenterScreen" ResizeMode="NoResize" FontFamily="Segoe UI" FontSize="13" Background="#1B2230">')
+    [void]$Xaml.Append((Get-ThemeResources))
+    [void]$Xaml.Append('<StackPanel Margin="24,20,24,20">')
+    [void]$Xaml.Append('<StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE930;" FontSize="20" Foreground="#3FB950" VerticalAlignment="Center" Margin="0,0,12,0"/>')
+    [void]$Xaml.Append('<TextBlock Text="The report is saved" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/></StackPanel>')
+    [void]$Xaml.Append('<TextBlock Text="' + [System.Security.SecurityElement]::Escape($Summary) + '" Style="{StaticResource Label}" TextWrapping="Wrap" Margin="0,6,0,16"/>')
+    [void]$Xaml.Append('<Border Style="{StaticResource Card}"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="80"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Grid.RowDefinitions>')
+    foreach ($Row in $Rows) { [void]$Xaml.Append('<RowDefinition Height="Auto"/>') }
+    [void]$Xaml.Append('</Grid.RowDefinitions>')
+    for ($i = 0; $i -lt $Rows.Count; $i++) {
+        # Read-only text boxes without a border, so a path can be selected and copied
+        [void]$Xaml.Append('<TextBlock Grid.Row="' + $i + '" Text="' + $Rows[$i][0].ToUpper() + '" Style="{StaticResource Label}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0"/>')
+        [void]$Xaml.Append('<TextBox Grid.Row="' + $i + '" Grid.Column="1" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0" Height="28" Text="' + [System.Security.SecurityElement]::Escape($Rows[$i][1]) + '"/>')
+    }
+    [void]$Xaml.Append('</Grid></Border>')
+    [void]$Xaml.Append('<StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">')
+    [void]$Xaml.Append('<Button x:Name="Close" IsCancel="True" Margin="0,0,10,0" Content="Close"/>')
+    [void]$Xaml.Append('<Button x:Name="OpenFolder" IsDefault="True" Style="{StaticResource PrimaryButton}"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE838;" Foreground="White" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Open folder" Foreground="White" VerticalAlignment="Center"/></StackPanel></Button>')
+    [void]$Xaml.Append('</StackPanel></StackPanel></Window>')
+
+    try {
+        $Reader = New-Object System.Xml.XmlNodeReader ([xml]$Xaml.ToString())
+        $Window = [System.Windows.Markup.XamlReader]::Load($Reader)
+    }
+    catch {
+        Write-Log -Message "Could not show the completion window: $($_.Exception.Message)" -Type 2
+        return
+    }
+    $Window.FindName("OpenFolder").Add_Click({
+        # Opens the output folder with the report selected
+        try { Start-Process -FilePath "explorer.exe" -ArgumentList "/select,""$ReportFile""" -ErrorAction Stop }
+        catch { Start-Process -FilePath "explorer.exe" -ArgumentList """$OutputFolder""" -ErrorAction SilentlyContinue }
+        $Window.Close()
+    })
+    Set-DarkTitleBar $Window
+    [void]$Window.ShowDialog()
 }
 
 function ConvertTo-WordText {
@@ -1087,14 +1301,14 @@ function Export-WordReport {
 
     # Body: cover page, table of contents, sections
     $Body = New-Object System.Text.StringBuilder
-    [void]$Body.Append((New-WordParagraph -Text "DeployR Quick Start Package" -Style "Title"))
-    [void]$Body.Append((New-WordParagraph -Text "Documentation data" -Style "Subtitle"))
+    [void]$Body.Append((New-WordParagraph -Text "DeployR Documentation" -Style "Title"))
+    [void]$Body.Append((New-WordParagraph -Text "Server configuration report" -Style "Subtitle"))
     $CoverLines = New-Object System.Collections.Generic.List[string]
     $CoverLines.Add("Customer: $CustomerName")
     $CoverLines.Add("Server: $Fqdn")
     $CoverLines.Add("Collected: $Collected")
     if ($PreparedBy) { $CoverLines.Add("Prepared by: $PreparedBy") }
-    $CoverLines.Add("Script version: $ScriptVersion")
+    $CoverLines.Add("DocumentDeployR version: $ScriptVersion")
     foreach ($Line in $CoverLines) { [void]$Body.Append((New-WordParagraph -Text $Line)) }
 
     [void]$Body.Append((New-WordParagraph -Text "Contents" -Style "TOCHeading" -PageBreakBefore))
@@ -1119,7 +1333,7 @@ function Export-WordReport {
         '<w:pgMar w:top="' + $Margin + '" w:right="' + $Margin + '" w:bottom="' + $Margin + '" w:left="' + $Margin + '" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr>' +
         '</w:body></w:document>'
 
-    $FooterText = ConvertTo-WordText "$CustomerName, $Fqdn, DeployR documentation data, collected $Collected. Page "
+    $FooterText = ConvertTo-WordText "$CustomerName, $Fqdn, DeployR documentation, collected $Collected. Page "
     $Footer = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
         '<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:pStyle w:val="Footer"/></w:pPr>' +
         '<w:r><w:t xml:space="preserve">' + $FooterText + '</w:t></w:r>' +
@@ -1165,10 +1379,10 @@ function Export-WordReport {
         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
         '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>' +
         '</Relationships>'
-    $Creator = $(if ($PreparedBy) { $PreparedBy } else { "$env:USERDOMAIN\$env:USERNAME" })
+    $Creator = $PreparedBy
     $Core = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
         '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
-        '<dc:title>' + (ConvertTo-WordText "DeployR documentation data, $Fqdn") + '</dc:title>' +
+        '<dc:title>' + (ConvertTo-WordText "DeployR documentation, $Fqdn") + '</dc:title>' +
         '<dc:creator>' + (ConvertTo-WordText $Creator) + '</dc:creator>' +
         '<dcterms:created xsi:type="dcterms:W3CDTF">' + $Now.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") + '</dcterms:created>' +
         '</cp:coreProperties>'
@@ -1288,7 +1502,7 @@ function ConvertTo-HtmlTable {
 # Prepare
 #--------------------------------
 
-$ScriptVersion = "1.4.0.0"
+$ScriptVersion = "1.7.2.0"
 
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $IsAdmin) {
@@ -1300,7 +1514,8 @@ if (-not [Environment]::Is64BitProcess) {
     Exit 1
 }
 
-# Options window, filled in from the settings at the top of the script
+# Options window, filled in from the settings at the top of the script. $UIAvailable is set when it is shown
+$UIAvailable = $false
 if ($ShowUI) {
     if (-not (Show-OptionsWindow)) {
         Write-Host "Cancelled, nothing was collected." -ForegroundColor Yellow
@@ -1308,6 +1523,7 @@ if ($ShowUI) {
     }
 }
 if ($PaperSize -notin @("Letter", "A4")) { $PaperSize = "Letter" }
+$ReportFormat = switch ($ReportFormat) { "Word" { "Word" } "PDF" { "PDF" } default { "HTML" } }
 
 # Allow TLS 1.2 for the REST calls in Windows PowerShell 5.1
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -1338,7 +1554,7 @@ $FrameworkDescription = ""
 try { $FrameworkDescription = [System.Runtime.InteropServices.RuntimeInformation]::FrameworkDescription } catch { $FrameworkDescription = "Unknown" }
 $SqlClientAssembly = ""
 try { $SqlClientAssembly = [System.Data.SqlClient.SqlConnection].Assembly.FullName } catch { $SqlClientAssembly = "Not available: $($_.Exception.Message)" }
-Write-Log -Message "DeployR documentation data collection, version $ScriptVersion, started $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))"
+Write-Log -Message "DocumentDeployR $ScriptVersion, started $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))"
 Write-Log -Message "Script: $PSCommandPath"
 Write-Log -Message "Computer: $($env:COMPUTERNAME), user: $($env:USERDOMAIN)\$($env:USERNAME), elevated: $IsAdmin, 64-bit process: $([Environment]::Is64BitProcess)"
 Write-Log -Message "Operating system: $([Environment]::OSVersion.VersionString)"
@@ -1349,7 +1565,7 @@ Write-Log -Message ("Settings: MeasureFolderSizes=$MeasureFolderSizes, ListImage
     "ListDeployRDatabaseTables=$ListDeployRDatabaseTables, DocumentDeployRObjects=$DocumentDeployRObjects, IncludeBuiltInObjects=$IncludeBuiltInObjects, " +
     "ExportDeployRSchema=$ExportDeployRSchema, QueryStifleRApi=$QueryStifleRApi, GatherEntraAppPermissions=$GatherEntraAppPermissions, " +
     "ExcludeClientStateRegistry=$ExcludeClientStateRegistry, VerboseLogging=$VerboseLogging, ShowUI=$ShowUI, " +
-    "ExportWord=$ExportWord, ExportPdf=$ExportPdf, ExportJson=$ExportJson, PaperSize=$PaperSize")
+    "ReportFormat=$ReportFormat, ExportJson=$ExportJson, PaperSize=$PaperSize")
 Write-Log -Message "Output folder: $OutputFolder"
 if ($VerboseLogging) {
     $LoadedModules = New-Object System.Collections.Generic.List[string]
@@ -1393,7 +1609,7 @@ $SectionTitles = [ordered]@{
 $Report = [ordered]@{}
 foreach ($Key in $SectionTitles.Keys) { $Report[$Key] = New-Object System.Collections.Generic.List[object] }
 
-Write-Host "DeployR documentation data collection, version $ScriptVersion" -ForegroundColor Green
+Write-Host "DocumentDeployR $ScriptVersion" -ForegroundColor Green
 Write-Host "Output folder: $OutputFolder"
 
 #--------------------------------
@@ -1929,8 +2145,24 @@ else {
             }
             Add-Block -Section "6.3" -Title "MIME types for the boot files" -Data $MimeRows
             $MissingMime = @($MimeRows | Where-Object { $_.Configured -eq "No" } | ForEach-Object { $_.Extension })
-            if ($MissingMime.Count -gt 0 -and @($IisVirtualDirectories | Where-Object { $_.VirtualDirectory -match '(?i)remoteinstall' }).Count -gt 0) {
-                Add-Finding -Area "6.3" -Check "IIS MIME types" -Status "Warning" -Detail "Missing: $($MissingMime -join ' ')"
+            $RemoteinstallFolders = @($IisVirtualDirectories | Where-Object { $_.VirtualDirectory -match '(?i)remoteinstall' -and $_.Exists } | ForEach-Object { $_.PhysicalPath })
+            if ($MissingMime.Count -gt 0 -and $RemoteinstallFolders.Count -gt 0) {
+                # A missing MIME type only matters for file types IIS actually publishes
+                $MissingInUse = New-Object System.Collections.Generic.List[string]
+                $MissingNotUsed = New-Object System.Collections.Generic.List[string]
+                foreach ($Extension in $MissingMime) {
+                    $Found = $false
+                    foreach ($Folder in $RemoteinstallFolders) {
+                        if (Get-ChildItem -LiteralPath $Folder -Recurse -File -Filter "*$Extension" -ErrorAction SilentlyContinue | Select-Object -First 1) { $Found = $true; break }
+                    }
+                    if ($Found) { $MissingInUse.Add($Extension) } else { $MissingNotUsed.Add($Extension) }
+                }
+                if ($MissingInUse.Count -gt 0) {
+                    Add-Finding -Area "6.3" -Check "IIS MIME types" -Status "Warning" -Detail "No MIME type for $($MissingInUse -join ' '), and the published Remoteinstall folder has files of that type. IIS does not serve them"
+                }
+                if ($MissingNotUsed.Count -gt 0) {
+                    Add-Finding -Area "6.3" -Check "IIS MIME types" -Status "Info" -Detail "No MIME type for $($MissingNotUsed -join ' '). The published Remoteinstall folder has no files of that type today, add the MIME type if it will"
+                }
             }
         }
         catch { Add-Issue -Area "6.3" -Message "IIS MIME types: $(Get-ErrorText $_)" }
@@ -2007,7 +2239,7 @@ foreach ($Product in $NetworkBootProducts) {
             catch { Add-Issue -Area $Product.Section -Message "Could not read $($ConfigFile): $(Get-ErrorText $_)" }
         }
 
-        # Device approval settings (the approved device request limit is a security decision, see 6.4 in the documentation)
+        # Device approval settings (the approved device request limit is a security decision)
         $ApprovalRows = @($RegistryDump | Where-Object { $Key = $_.Key; (@($Product.RegistryPatterns | Where-Object { $Key -like $_ }).Count -gt 0) -and $_.Name -match '(?i)approv|pin' } | ForEach-Object {
             [PSCustomObject]@{ Source = "Registry"; Setting = $_.Name; Value = $_.Value }
         })
@@ -2562,7 +2794,7 @@ if ($DocumentDeployRObjects -and $DeployRSettings) {
                 $StepIdColumn = Find-Column -ColumnNames $Steps.ColumnNames -Candidates @("Id")
                 $StepNameColumn = Find-Column -ColumnNames $Steps.ColumnNames -Candidates $NameCandidates
                 $StepOwnerColumn = Find-Column -ColumnNames $Steps.ColumnNames -Candidates @("TaskSequenceVersionId", "TaskSequenceId")
-                $StepOrderColumn = Find-Column -ColumnNames $Steps.ColumnNames -Candidates @("Order", "SortOrder", "StepOrder", "Index", "StepIndex", "Position", "Sequence", "SequenceNumber", "Ordinal")
+                $StepOrderColumn = Find-Column -ColumnNames $Steps.ColumnNames -Candidates @("OrderNum", "Order", "SortOrder", "StepOrder", "Index", "StepIndex", "Position", "Sequence", "SequenceNumber", "Ordinal")
                 $StepParentColumn = Find-Column -ColumnNames $Steps.ColumnNames -Candidates @("ParentId", "ParentStepId", "ParentTaskSequenceStepId", "GroupId")
                 $StepEnabledColumn = Find-Column -ColumnNames $Steps.ColumnNames -Candidates @("Enabled", "IsEnabled", "Disabled", "IsDisabled")
                 $StepDefinitionColumn = Find-Column -ColumnNames $Steps.ColumnNames -Candidates @("StepDefinitionVersionId", "StepDefinitionId")
@@ -2581,13 +2813,32 @@ if ($DocumentDeployRObjects -and $DeployRSettings) {
                     $EmptyGuid = "00000000-0000-0000-0000-000000000000"
                     $Indent = ([string][char]0x00A0) * 4
 
-                    $StepGroups = @($Steps.Rows | Group-Object -Property { "$($_.$StepOwnerColumn)" })
+                    # Only the top level steps have the task sequence (version) ID. Steps in a group point to the group
+                    # (GroupId), so the task sequence of a step is the one of its top level ancestor
+                    $StepById = @{}
+                    foreach ($Row in $Steps.Rows) { $StepById["$($Row.$StepIdColumn)"] = $Row }
+                    $StepOwner = @{}
+                    foreach ($Row in $Steps.Rows) {
+                        $Current = $Row
+                        $Owner = "$($Current.$StepOwnerColumn)"
+                        $Depth = 0
+                        while ((-not $Owner -or $Owner -eq $EmptyGuid) -and $StepParentColumn -and $Depth -lt 50) {
+                            $ParentId = "$($Current.$StepParentColumn)"
+                            if (-not $ParentId -or -not $StepById.ContainsKey($ParentId)) { break }
+                            $Current = $StepById[$ParentId]
+                            $Owner = "$($Current.$StepOwnerColumn)"
+                            $Depth++
+                        }
+                        $StepOwner["$($Row.$StepIdColumn)"] = $Owner
+                    }
+                    $StepGroups = @($Steps.Rows | Group-Object -Property { $StepOwner["$($_.$StepIdColumn)"] })
                     $TaskSequenceBlocks = New-Object System.Collections.Generic.List[object]
                     foreach ($StepGroup in $StepGroups) {
                         $OwnerId = $StepGroup.Name
                         if (-not $IncludeBuiltInObjects -and $BuiltInIds.Contains($OwnerId)) { continue }
                         $OwnerName = $OwnerId
-                        if ($null -ne $OwnerNames -and $OwnerNames.ContainsKey($OwnerId)) { $OwnerName = $OwnerNames[$OwnerId] }
+                        if (-not $OwnerId -or $OwnerId -eq $EmptyGuid) { $OwnerName = "(steps not linked to a task sequence)" }
+                        elseif ($null -ne $OwnerNames -and $OwnerNames.ContainsKey($OwnerId)) { $OwnerName = $OwnerNames[$OwnerId] }
 
                         # Parent step ID > child steps. Steps without a (known) parent are top level
                         $StepIds = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -2644,9 +2895,9 @@ if ($DocumentDeployRObjects -and $DeployRSettings) {
                 }
             }
 
-            # Recent runs, useful evidence for 11. Validated scenarios
+            # Recent runs, useful evidence of tested deployments
             if ($DeployRTables.ContainsKey("TaskSequenceRuns")) {
-                Add-Block -Section "9" -Title "Recent task sequence runs (helps with 11. Validated scenarios)" -Data @($DeployRTables["TaskSequenceRuns"].Rows | ForEach-Object { ConvertTo-ResolvedRow $_ }) -Note "Newest first, at most $MaxTaskSequenceRuns runs. Empty when DeployR has cleaned up the run history."
+                Add-Block -Section "9" -Title "Recent task sequence runs" -Data @($DeployRTables["TaskSequenceRuns"].Rows | ForEach-Object { ConvertTo-ResolvedRow $_ }) -Note "Newest first, at most $MaxTaskSequenceRuns runs. Empty when DeployR has cleaned up the run history."
             }
 
             $DeployRObjectsCollected = ($DeployRTables.Count -gt 0)
@@ -2725,7 +2976,7 @@ try {
                     if ($KeyRow.Thumbprint) { $ThumbprintReferences.Add([PSCustomObject]@{ Source = "Entra ID"; Location = "App registration $($App.DisplayName)"; Thumbprint = $KeyRow.Thumbprint }) }
                 }
                 if (@($App.PasswordCredentials).Count -gt 0) {
-                    Add-Finding -Area "10.1" -Check "App registration client secrets" -Status "Info" -Detail "$(@($App.PasswordCredentials).Count) client secret(s) exist, the documented design uses certificate authentication only"
+                    Add-Finding -Area "10.1" -Check "App registration client secrets" -Status "Info" -Detail "$(@($App.PasswordCredentials).Count) client secret(s) exist. Certificate authentication is recommended over client secrets"
                 }
 
                 if ($Sp) {
@@ -3092,7 +3343,7 @@ catch { Add-Issue -Area "Appendix" -Message (Get-ErrorText $_) }
 #--------------------------------
 
 $ManualItems = @(
-    [PSCustomObject]@{ Section = "2.2 to 2.4"; Item = "Architecture decisions, implementation phases, recommended next steps"; WhereToFindIt = "Engagement notes" }
+    [PSCustomObject]@{ Section = "Design"; Item = "Architecture decisions and recommended next steps"; WhereToFindIt = "Your own design notes" }
     [PSCustomObject]@{ Section = "3.2"; Item = "PXE network support: DHCP scope options or IP helper, and the client subnets"; WhereToFindIt = "DHCP server and network team" }
     [PSCustomObject]@{ Section = "6.1, 7.2"; Item = "License type and expiry date"; WhereToFindIt = "Dashboard: Administration, Licenses" }
     [PSCustomObject]@{ Section = "7.1"; Item = "Directory groups and their roles"; WhereToFindIt = "Dashboard: Administration (and the registry values listed in section 7)" }
@@ -3102,7 +3353,7 @@ $ManualItems = @(
     [PSCustomObject]@{ Section = "9.2"; Item = "Boot image attached content (drivers, extra files, StifleR client, certificate)"; WhereToFindIt = "Dashboard: Deployments, DeployR, Boot images" }
     [PSCustomObject]@{ Section = "9.3"; Item = "Task sequences and their structure"; WhereToFindIt = "Dashboard: Deployments, DeployR, Task sequences" }
     [PSCustomObject]@{ Section = "10.1"; Item = "App registration API permissions (unless `$GatherEntraAppPermissions was enabled)"; WhereToFindIt = "Entra admin center: App registrations, DeployR, API permissions" }
-    [PSCustomObject]@{ Section = "11"; Item = "Validated scenarios and results"; WhereToFindIt = "Engagement test results" }
+    [PSCustomObject]@{ Section = "Testing"; Item = "Tested deployment scenarios and results"; WhereToFindIt = "Your own test results (the recent task sequence runs in section 9 help)" }
     [PSCustomObject]@{ Section = "12.7"; Item = "Backup approach, certificate escrow, recovery approach"; WhereToFindIt = "Customer backup team (section 12.7 tables in this report help)" }
 )
 if ($DeployRObjectsCollected) {
@@ -3120,12 +3371,11 @@ Add-Block -Section "Manual" -Title "Information this script cannot collect" -Dat
 #--------------------------------
 
 $AboutReport = [ordered]@{ "Customer" = $CustomerName }
-if ($PreparedBy) { $AboutReport["Prepared by"] = $PreparedBy }
 $AboutReport["Server"] = $Fqdn
 $AboutReport["Collected"] = (Get-Date).ToString("yyyy-MM-dd HH:mm")
-$AboutReport["Collected by"] = "$env:USERDOMAIN\$env:USERNAME"
+$AboutReport["Collected by"] = $PreparedBy # The Prepared by field, empty when not filled in
 $AboutReport["PowerShell"] = $PSVersionTable.PSVersion.ToString()
-$AboutReport["Script version"] = $ScriptVersion
+$AboutReport["DocumentDeployR version"] = $ScriptVersion
 $AboutReport["Secrets"] = "Redacted (always)"
 Add-Block -Section "Summary" -Title "About this report" -Data $AboutReport
 $StatusOrder = @{ "Warning" = 0; "Info" = 1; "OK" = 2 }
@@ -3143,7 +3393,9 @@ $HtmlFile = Join-Path -Path $OutputFolder -ChildPath "$BaseName.html"
 $JsonFile = Join-Path -Path $OutputFolder -ChildPath "$BaseName.json"
 $RegistryFile = Join-Path -Path $OutputFolder -ChildPath "Registry_2PintSoftware.csv"
 
-$Css = @"
+# The HTML report is only built when it is used: for the HTML report, to print the PDF report, or as the fallback
+function New-HtmlReport {
+    $Css = @"
 body { font-family: Segoe UI, Arial, sans-serif; font-size: 10pt; color: #222; margin: 24px 32px; }
 h1 { font-size: 18pt; margin-bottom: 4px; }
 h2 { font-size: 14pt; color: #1f3b63; border-bottom: 2px solid #4a6fa5; padding-bottom: 4px; margin-top: 36px; }
@@ -3170,53 +3422,85 @@ ul.toc { columns: 2; }
 }
 "@
 
-$Sb = New-Object System.Text.StringBuilder
-[void]$Sb.AppendLine("<!DOCTYPE html><html><head><meta charset=""utf-8""><title>DeployR documentation data - $([System.Net.WebUtility]::HtmlEncode($Fqdn))</title><style>$Css</style></head><body>")
-[void]$Sb.AppendLine("<h1>DeployR Quick Start Package, documentation data</h1>")
-$MetaText = "$CustomerName, $Fqdn, collected $((Get-Date).ToString('yyyy-MM-dd HH:mm'))"
-if ($PreparedBy) { $MetaText = "$MetaText, prepared by $PreparedBy" }
-[void]$Sb.AppendLine("<p class=""meta"">$([System.Net.WebUtility]::HtmlEncode($MetaText))</p>")
+    $Sb = New-Object System.Text.StringBuilder
+    [void]$Sb.AppendLine("<!DOCTYPE html><html><head><meta charset=""utf-8""><title>DeployR documentation - $([System.Net.WebUtility]::HtmlEncode($Fqdn))</title><style>$Css</style></head><body>")
+    [void]$Sb.AppendLine("<h1>DeployR documentation</h1>")
+    $MetaText = "$CustomerName, $Fqdn, collected $((Get-Date).ToString('yyyy-MM-dd HH:mm'))"
+    if ($PreparedBy) { $MetaText = "$MetaText, prepared by $PreparedBy" }
+    [void]$Sb.AppendLine("<p class=""meta"">$([System.Net.WebUtility]::HtmlEncode($MetaText))</p>")
 
-[void]$Sb.AppendLine("<ul class=""toc"">")
-$SectionIndex = 0
-foreach ($Key in $SectionTitles.Keys) {
-    $SectionIndex++
-    if ($Report[$Key].Count -gt 0) { [void]$Sb.AppendLine("<li><a href=""#s$SectionIndex"">$([System.Net.WebUtility]::HtmlEncode($SectionTitles[$Key]))</a></li>") }
-}
-[void]$Sb.AppendLine("</ul>")
-
-$SectionIndex = 0
-foreach ($Key in $SectionTitles.Keys) {
-    $SectionIndex++
-    if ($Report[$Key].Count -eq 0) { continue }
-    [void]$Sb.AppendLine("<h2 id=""s$SectionIndex"">$([System.Net.WebUtility]::HtmlEncode($SectionTitles[$Key]))</h2>")
-    foreach ($Block in $Report[$Key]) {
-        [void]$Sb.AppendLine("<h3>$([System.Net.WebUtility]::HtmlEncode($Block.Title))</h3>")
-        if ($Block.Note) { [void]$Sb.AppendLine("<p class=""note"">$([System.Net.WebUtility]::HtmlEncode($Block.Note))</p>") }
-        if ($Block.Data.Count -gt 0) { [void]$Sb.AppendLine((ConvertTo-HtmlTable $Block.Data)) }
-        elseif (-not $Block.Note) { [void]$Sb.AppendLine("<p class=""note"">Nothing found.</p>") }
+    [void]$Sb.AppendLine("<ul class=""toc"">")
+    $SectionIndex = 0
+    foreach ($Key in $SectionTitles.Keys) {
+        $SectionIndex++
+        if ($Report[$Key].Count -gt 0) { [void]$Sb.AppendLine("<li><a href=""#s$SectionIndex"">$([System.Net.WebUtility]::HtmlEncode($SectionTitles[$Key]))</a></li>") }
     }
-}
-[void]$Sb.AppendLine("</body></html>")
-[System.IO.File]::WriteAllText($HtmlFile, $Sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
-$WrittenFiles = New-Object System.Collections.Generic.List[string]
-$WrittenFiles.Add($HtmlFile)
-Write-Log -Message "Written: $HtmlFile"
+    [void]$Sb.AppendLine("</ul>")
 
-# Word document, written directly as .docx (Microsoft Word is not needed)
+    $SectionIndex = 0
+    foreach ($Key in $SectionTitles.Keys) {
+        $SectionIndex++
+        if ($Report[$Key].Count -eq 0) { continue }
+        [void]$Sb.AppendLine("<h2 id=""s$SectionIndex"">$([System.Net.WebUtility]::HtmlEncode($SectionTitles[$Key]))</h2>")
+        foreach ($Block in $Report[$Key]) {
+            [void]$Sb.AppendLine("<h3>$([System.Net.WebUtility]::HtmlEncode($Block.Title))</h3>")
+            if ($Block.Note) { [void]$Sb.AppendLine("<p class=""note"">$([System.Net.WebUtility]::HtmlEncode($Block.Note))</p>") }
+            if ($Block.Data.Count -gt 0) { [void]$Sb.AppendLine((ConvertTo-HtmlTable $Block.Data)) }
+            elseif (-not $Block.Note) { [void]$Sb.AppendLine("<p class=""note"">Nothing found.</p>") }
+        }
+    }
+    [void]$Sb.AppendLine("</body></html>")
+    return $Sb.ToString()
+}
+
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+# One report, in the chosen format. The HTML (for the PDF) and Word (for the Word fallback of the PDF) files used to
+# create a PDF are written to a temporary folder and removed. When the chosen format fails, the HTML report is written
+$ReportFile = $null
 $WordFile = Join-Path -Path $OutputFolder -ChildPath "$BaseName.docx"
-if ($ExportWord) {
-    try {
-        Export-WordReport -Path $WordFile
-        $WrittenFiles.Add($WordFile)
-        Write-Log -Message "Written: $WordFile"
+$PdfFile = Join-Path -Path $OutputFolder -ChildPath "$BaseName.pdf"
+Write-Host "  Writing the $ReportFormat report"
+switch ($ReportFormat) {
+    "Word" {
+        try {
+            Export-WordReport -Path $WordFile
+            $ReportFile = $WordFile
+        }
+        catch { Write-Host "  Could not write the Word report: $(Get-ErrorText $_)" -ForegroundColor Yellow }
     }
-    catch {
-        Write-Host "  Could not write the Word document: $(Get-ErrorText $_)" -ForegroundColor Yellow
-        $WordFile = $null
+    "PDF" {
+        $TempFolder = Join-Path -Path $env:TEMP -ChildPath "DocumentDeployR_$ts"
+        try {
+            New-Item -ItemType Directory -Path $TempFolder -Force | Out-Null
+            $TempHtml = Join-Path -Path $TempFolder -ChildPath "$BaseName.html"
+            $TempWord = $null
+            if (Find-PdfBrowser) {
+                # The browser prints the PDF from a temporary HTML report
+                [System.IO.File]::WriteAllText($TempHtml, (New-HtmlReport), $Utf8NoBom)
+            }
+            else {
+                # Without a browser, Microsoft Word saves the PDF from a temporary Word report
+                $TempWord = Join-Path -Path $TempFolder -ChildPath "$BaseName.docx"
+                Export-WordReport -Path $TempWord
+            }
+            $PdfMethod = Export-PdfReport -HtmlFile $TempHtml -PdfFile $PdfFile -WordFile $TempWord
+            $ReportFile = $PdfFile
+            Write-Log -Message "PDF $PdfMethod"
+        }
+        catch { Write-Host "  Could not create the PDF report: $(Get-ErrorText $_)" -ForegroundColor Yellow }
+        finally { Remove-Item -LiteralPath $TempFolder -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
-else { $WordFile = $null }
+if (-not $ReportFile) {
+    if ($ReportFormat -ne "HTML") {
+        Write-Host "  Writing the HTML report instead" -ForegroundColor Yellow
+        Write-Log -Message "The $ReportFormat report could not be created, the HTML report was written instead" -Type 2
+    }
+    [System.IO.File]::WriteAllText($HtmlFile, (New-HtmlReport), $Utf8NoBom)
+    $ReportFile = $HtmlFile
+}
+Write-Log -Message "Written: $ReportFile"
 
 # JSON copy of the same data
 if ($ExportJson) {
@@ -3232,8 +3516,7 @@ if ($ExportJson) {
         foreach ($Key in $SectionTitles.Keys) {
             $Export.Sections[$SectionTitles[$Key]] = @($Report[$Key] | ForEach-Object { [ordered]@{ Title = $_.Title; Note = $_.Note; Data = $_.Data } })
         }
-        [System.IO.File]::WriteAllText($JsonFile, ($Export | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
-        $WrittenFiles.Add($JsonFile)
+        [System.IO.File]::WriteAllText($JsonFile, ($Export | ConvertTo-Json -Depth 8), $Utf8NoBom)
         Write-Log -Message "Written: $JsonFile"
     }
     catch { Write-Host "  Could not write the JSON file: $(Get-ErrorText $_)" -ForegroundColor Yellow }
@@ -3241,20 +3524,7 @@ if ($ExportJson) {
 
 # Full 2Pint registry export (secrets redacted)
 $RegistryDump | Export-Csv -Path $RegistryFile -NoTypeInformation -Encoding UTF8
-$WrittenFiles.Add($RegistryFile)
 Write-Log -Message "Written: $RegistryFile"
-
-# PDF, printed from the HTML report (or saved from the Word document with Microsoft Word)
-$PdfFile = Join-Path -Path $OutputFolder -ChildPath "$BaseName.pdf"
-if ($ExportPdf) {
-    Write-Host "  Creating the PDF"
-    try {
-        $PdfMethod = Export-PdfReport -HtmlFile $HtmlFile -PdfFile $PdfFile -WordFile $WordFile
-        $WrittenFiles.Add($PdfFile)
-        Write-Log -Message "Written: $PdfFile ($PdfMethod)"
-    }
-    catch { Write-Host "  Could not create the PDF: $(Get-ErrorText $_)" -ForegroundColor Yellow }
-}
 
 # Summary in the log, written before the zip so the log in the zip is complete
 Complete-Step
@@ -3273,11 +3543,27 @@ if ($CreateZip) {
 # Done
 #--------------------------------
 
+$DoneText = "Done. $WarningCount warning(s), $($Issues.Count) item(s) could not be collected."
+if ($ReportFormat -ne "HTML" -and $ReportFile -eq $HtmlFile) { $DoneText = "$DoneText The $ReportFormat report could not be created, the HTML report was saved instead." }
 Write-Host ""
-Write-Host "Done. $WarningCount warning(s), $($Issues.Count) item(s) could not be collected." -ForegroundColor Green
-Write-Host "Report: $HtmlFile"
-if ($WrittenFiles.Contains($WordFile)) { Write-Host "Word:   $WordFile" }
-if ($WrittenFiles.Contains($PdfFile)) { Write-Host "PDF:    $PdfFile" }
-if ($LogFile) { Write-Host "Log:    $LogFile" }
+Write-Host $DoneText -ForegroundColor Green
+$WarningFindings = @($Findings | Where-Object { $_.Status -eq "Warning" })
+foreach ($Finding in $WarningFindings) { Write-Host "  Warning [$($Finding.Area)] $($Finding.Check): $($Finding.Detail)" -ForegroundColor Yellow }
+if ($WarningCount -gt 0 -or $Issues.Count -gt 0) {
+    Write-Host "Details: Summary of checks and Issues during collection in the report, and the log."
+}
+Write-Host "The report is saved to: $ReportFile"
+Write-Host "Folder: $OutputFolder"
 if ($CreateZip -and $ZipFile) { Write-Host "Zip:    $ZipFile" }
-if ($OpenReport) { Invoke-Item -Path $HtmlFile }
+if ($LogFile) { Write-Host "Log:    $LogFile" }
+
+# With the options window, a completion window shows the same, with a button that opens the output folder
+if ($UIAvailable) {
+    $ZipForWindow = $null
+    if ($CreateZip -and $ZipFile) { $ZipForWindow = $ZipFile }
+    $WindowText = $DoneText
+    if ($WarningCount -gt 0 -or $Issues.Count -gt 0) {
+        $WindowText = "$WindowText See Summary of checks at the start of the report for the warning details, Issues during collection at the end of the report for anything that could not be collected, and the log for the full details."
+    }
+    Show-CompletionWindow -Summary $WindowText -ReportFile $ReportFile -OutputFolder $OutputFolder -ZipFile $ZipForWindow -LogFile $LogFile
+}
